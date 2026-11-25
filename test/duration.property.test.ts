@@ -195,15 +195,15 @@ void describe('formatDuration writes a duration of the grammar (property)', () =
 
 // ---- (c) a window that parseCommand accepts never exceeds the lowest documented cap ----
 
-// DWA-CFG-006: environment names match [A-Za-z][A-Za-z0-9_.-]{0,31} and are not a keyword.
-const ENV_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/;
+// DWA-CFG-006: environment names match [a-z][a-z0-9_.-]{0,31} and are not a keyword.
+const ENV_NAME = /^[a-z][a-z0-9_.-]{0,31}$/;
 const KEYWORDS = ['start', 'end', 'list', 'help'];
 const TARGET = 'api';
 /** Valid env names that every plain JavaScript object already has as a property: constructor, toString, ... */
 const OBJECT_NAMES = Object.getOwnPropertyNames(Object.prototype).filter((n) => ENV_NAME.test(n));
 
 const envName = fc
-  .oneof(fc.stringMatching(ENV_NAME), fc.constantFrom('PROD', 'INTEG', 'Stage', 'dev'), fc.constantFrom(...OBJECT_NAMES))
+  .oneof(fc.stringMatching(ENV_NAME), fc.constantFrom('prod', 'integ', 'stage', 'dev'), fc.constantFrom(...OBJECT_NAMES))
   .filter((n) => !KEYWORDS.includes(n.toLowerCase()) && referenceDuration(n) === undefined && n.toLowerCase() !== TARGET);
 
 /** The same ASCII name in any mix of case: names are case-insensitive (spec 5.1). */
@@ -349,9 +349,9 @@ const PINNED: [Scenario][] = [
   // 99h999m passed the default 4-hour cap.
   [{ ...none, envs: ['constructor'], envMax: [], namesTarget: false, requested: 6939, tokens: ['99h999m'] }],
   // Two env_max_duration keys for one env, differing in case: the later key won. Now the uppercase key is refused.
-  [{ ...none, envs: ['PROD'], envMax: [['PROD', 60], ['prod', 180]], namesTarget: false, requested: 120, tokens: ['2h'] }],
+  [{ ...none, envs: ['prod'], envMax: [['PROD', 60], ['prod', 180]], namesTarget: false, requested: 120, tokens: ['2h'] }],
   // A lowercase key caps the env whatever its spelling: PROD gets 1h.
-  [{ ...none, envs: ['PROD'], envMax: [['prod', 60]], namesTarget: false, requested: 61, tokens: ['1h1m'] }],
+  [{ ...none, envs: ['prod'], envMax: [['prod', 60]], namesTarget: false, requested: 61, tokens: ['1h1m'] }],
 ];
 
 void describe('a window is never longer than the lowest documented cap (property)', () => {

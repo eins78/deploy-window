@@ -1,0 +1,5 @@
+---
+"deploy-window": minor
+---
+
+**Breaking (configuration):** every environment and target name in the configuration must be lowercase: the entries of `environments`, `default_environment`, the environment keys of a mute definition, and the target keys. A name with an uppercase letter is refused, with a message that names the spelling to write, for example `environment names are lowercase: write "prod"`, `mute definition keys are lowercase: write "prod"` or `target names are lowercase: write "api"`. At start DWA exits with status 2, and on `SIGHUP` it keeps the old configuration. Commands still ignore case (`start 30m PROD` finds `prod`), and label names and values (silence matchers) are data and keep their spelling. Slack messages now show the lowercase name. Silences that an older version made with `env=PROD` in the marker still count as windows of `prod`. Upgrade: lowercase these names first, together with the `env_max_duration` keys (DWA-CFG-006). Version 0.2.0 already reads lowercase names, so the edited file works before and after the upgrade.

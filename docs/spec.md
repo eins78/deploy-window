@@ -21,7 +21,7 @@ DWA has no AI, no LLM, no interpretation of free text and no database. It has a 
 | Term | Meaning |
 |---|---|
 | Target | A named thing that a channel can put into a window, for example `api`. A target has one mute definition per environment. |
-| Environment | A label such as `INTEG` or `PROD`. A channel lists its environments. The environment selects which mute definition of a target applies. |
+| Environment | A lowercase label such as `integ` or `prod` (commands may spell it in any case). A channel lists its environments. The environment selects which mute definition of a target applies. |
 | Mute definition | A list of silence entries. Each entry is a set of Grafana matchers. |
 | Window | One successful `start`. It has an id, a channel, an environment, a set of targets, an end time, a user and an optional message. |
 | Silence | One Grafana silence created for one entry of one target in a window. |
@@ -46,7 +46,7 @@ DWA has no AI, no LLM, no interpretation of free text and no database. It has a 
 - **DWA-CFG-003** MUST: DWA validates the whole file at start. On any error it prints every error with its path and exits with status 2 before it connects to Slack. An unknown key is an error, so a misspelt key is not silently ignored.
 - **DWA-CFG-004** SHOULD: DWA reloads the file on `SIGHUP`. If the new file fails validation, DWA keeps the old configuration and logs the errors. A reload that changes a key bound at start (the `*_env` names, `slack.command`, `grafana.url`, `grafana.alertmanager`, `audit_file`, `limits.instance`) is refused as a whole and needs a restart. A running command finishes with the configuration it started with.
 - **DWA-CFG-005** MUST: A channel is keyed by its Slack channel id (`C…`), never by its name. The optional `label` field is for humans.
-- **DWA-CFG-006** MUST: Validation rejects: an environment name outside `[A-Za-z][A-Za-z0-9_.-]{0,31}` (so no `:`, comma or space; all-digit names fail), or equal to `start`, `end`, `list` or `help`, or matching the duration pattern; a target name outside `[a-z0-9][a-z0-9_.-]{0,62}`, all digits, or matching the duration pattern (such a target could never be selected); a target name that equals an environment name, or two names that differ only in case, in the same channel; a channel with no target; a target with no mute definition for a listed environment, or a definition for an unlisted environment (case-insensitive match against `environments`); a `default_environment` that is not in `environments`; an unknown `version`; a Grafana `url` that ends with a slash; an entry with an empty `matchers` list; a `max_duration` below `min_duration`; an `env_max_duration` key that is not an environment of the channel, or that has an uppercase letter (the keys are lowercase, so no two keys name one environment).
+- **DWA-CFG-006** MUST: Validation rejects: an environment name outside `[a-z][a-z0-9_.-]{0,31}` (so no uppercase letter, `:`, comma or space; all-digit names fail; a name with an uppercase letter gets the message `environment names are lowercase: write "prod"`), or equal to `start`, `end`, `list` or `help`, or matching the duration pattern; a target name outside `[a-z0-9][a-z0-9_.-]{0,62}` (an uppercase letter gets the message `target names are lowercase: write "api"`), all digits, or matching the duration pattern (such a target could never be selected); a target name that equals an environment name in the same channel; a channel with no target; a target with no mute definition for a listed environment, or a definition for an unlisted environment; a mute-definition key with an uppercase letter (`mute definition keys are lowercase: write "prod"`); a `default_environment` that is not in `environments`, or that has an uppercase letter; an unknown `version`; a Grafana `url` that ends with a slash; an entry with an empty `matchers` list; a `max_duration` below `min_duration`; an `env_max_duration` key that is not an environment of the channel, or that has an uppercase letter (the keys are lowercase, so no two keys name one environment). Every name in the configuration is lowercase: environments, targets and the keys that name them. Only commands ignore case (section 5.1), and label names and values, which are data, keep their spelling. At start DWA exits with status 2, and on `SIGHUP` it keeps the old configuration.
 - **DWA-CFG-007** MUST: Matchers come only from the configuration file. No user input becomes a matcher (DWA-CMD-009).
 - **DWA-CFG-008** MUST: Every entry has at least one equality matcher (`is_regex: false`) with a non-empty value. Validation rejects an entry that lacks it, an empty or white-space matcher value, a regex matcher without `allow_regex: true` on the entry, and a regex that matches the empty string or `.*`. Validation also rejects a mute definition (one target in one environment) with more than 99 entries, because the marker counts them in two digits (`n`, section 8.1) and a longer count would make every marker of that target foreign.
 - **DWA-CFG-013** MUST: Validation computes the marker overhead from the configuration (length of `limits.instance`, the longest target name and environment name, and 69 more characters when `marker_key_env` is set) and rejects a `max_message_length` that is larger than 500 minus this overhead. `limits.instance` matches `[a-z0-9]{1,16}`. With the defaults (no signing, target names up to 63 and environment names up to 32 characters) the overhead is at most 191 characters, so the default message length of 300 fits.
@@ -84,8 +84,8 @@ auth:
 channels:
   C0EXAMPLE01:
     label: "#deploys-example"
-    environments: [INTEG, PROD]
-    default_environment: INTEG    # optional; see DWA-ENV-002
+    environments: [integ, prod]
+    default_environment: integ    # optional; see DWA-ENV-002
     select: all                   # all | explicit; see DWA-CHN-004
     on_partial: rollback          # rollback (default) | keep (DWA-FAIL-002)
     max_duration: 2h              # optional channel cap
@@ -95,9 +95,9 @@ channels:
       allow_usergroups: [S0EXAMPLE01]
     targets:
       api:
-        INTEG:
+        integ:
           - matchers: [{name: target_id, value: example-integ-api}]
-        PROD:
+        prod:
           - matchers: [{name: target_id, value: example-prod-api}]
           - matchers: [{name: target_id, value: example-prod-api-worker}]
 ```
@@ -118,17 +118,17 @@ auth: {allow_usergroups: [S0ORGAOPS1]}
 channels:
   C0ORGA0001:
     label: "#deploys-example"
-    environments: [INTEG, PROD]
-    default_environment: INTEG
+    environments: [integ, prod]
+    default_environment: integ
     select: all
     on_partial: keep
     targets:
       api:
-        INTEG: [{matchers: [{name: target_id, value: example-integ-api}]}]
-        PROD:  [{matchers: [{name: target_id, value: example-prod-api}]}]
+        integ: [{matchers: [{name: target_id, value: example-integ-api}]}]
+        prod:  [{matchers: [{name: target_id, value: example-prod-api}]}]
       web:
-        INTEG: [{matchers: [{name: target_id, value: example-integ-web}]}]
-        PROD:  [{matchers: [{name: target_id, value: example-prod-web}]}]
+        integ: [{matchers: [{name: target_id, value: example-integ-web}]}]
+        prod:  [{matchers: [{name: target_id, value: example-prod-web}]}]
 ```
 
 ```yaml
@@ -141,12 +141,12 @@ auth: {allow_users: [U0ORGB0001, U0ORGB0002]}
 channels:
   C0ORGB0001:
     label: "#releases-example"
-    environments: [PROD]          # one environment: the word is optional
+    environments: [prod]          # one environment: the word is optional
     select: explicit              # the user must name at least one target
     on_partial: rollback
     targets:
-      shop: {PROD: [{matchers: [{name: service, value: shop}, {name: stage, value: prod}]}]}
-      mail: {PROD: [{matchers: [{name: service, value: mail}]}]}
+      shop: {prod: [{matchers: [{name: service, value: shop}, {name: stage, value: prod}]}]}
+      mail: {prod: [{matchers: [{name: service, value: mail}]}]}
 ```
 
 ## 5. Commands
@@ -275,7 +275,7 @@ The comment of every silence has this form:
 
 ### 9.2 Limits
 
-- **DWA-LIM-001** MUST: Minimum duration `min_duration` (default 5 minutes). Maximum duration: the lowest of global, channel and per-environment cap. The default global maximum is 4 hours. The keys of `env_max_duration` are lowercase (DWA-CFG-006) and match `environments` case-insensitively: `{prod: 1h}` caps `PROD`. An environment therefore has at most one cap of its own.
+- **DWA-LIM-001** MUST: Minimum duration `min_duration` (default 5 minutes). Maximum duration: the lowest of global, channel and per-environment cap. The default global maximum is 4 hours. The keys of `env_max_duration` are lowercase (DWA-CFG-006) and match `environments` case-insensitively: `{prod: 1h}` caps `prod` however a command spells it. An environment therefore has at most one cap of its own.
 - **DWA-LIM-002** MUST: DWA never ends a window by itself before its end time and never extends one; only an authorized `end` shortens a window. The silence ends by itself at `endsAt`, so a forgotten `end` is bounded by the cap.
 - **DWA-LIM-003** MUST: There is at most one active window per target and environment. If any selected target-env pair already has an active window, `start` fails for all targets before any change. The reply names the existing window (id, user, end).
 - **DWA-LIM-004** MUST: A rate limit of 10 `start` commands per user per hour (best-effort, DWA-GEN-006).
@@ -342,24 +342,24 @@ A caller that is not a person typing in the Slack composer, such as a script or 
 
 ## 12. Grammar cases
 
-Channel fixtures: **A** has envs `INTEG`, `PROD`, default `INTEG`, targets `api`, `web`, cap 4 h. **B** has env `PROD`, target `app`, cap 2 h. **C** has envs `INTEG`, `PROD`, no default, target `api`.
+Channel fixtures: **A** has envs `integ`, `prod`, default `integ`, targets `api`, `web`, cap 4 h. **B** has env `prod`, target `app`, cap 2 h. **C** has envs `integ`, `prod`, no default, target `api`.
 
 | Id | Ch | Input | Expected |
 |---|---|---|---|
-| G01 | B | `start 30m` | start, PROD, [app], 30 min |
-| G02 | A | `start 30m` | start, INTEG (default), [api, web], 30 min |
-| G03 | A | `start 1h30m PROD -- release 2.4` | start, PROD, all, 90 min, message `release 2.4` |
+| G01 | B | `start 30m` | start, prod, [app], 30 min |
+| G02 | A | `start 30m` | start, integ (default), [api, web], 30 min |
+| G03 | A | `start 1h30m PROD -- release 2.4` | start, prod, all, 90 min, message `release 2.4` |
 | G04 | A | `start PROD 30m` | same as `start 30m PROD` (order free) |
-| G05 | A | `start 30m integ api` | INTEG, [api] (case-insensitive) |
-| G06 | A | `start 30m PROD api,web` | PROD, [api, web] |
-| G07 | A | `start 30m PROD web api` | PROD, [web, api] (space-separated list) |
+| G05 | A | `start 30m integ api` | integ, [api] (case-insensitive) |
+| G06 | A | `start 30m PROD api,web` | prod, [api, web] |
+| G07 | A | `start 30m PROD web api` | prod, [web, api] (space-separated list) |
 | G08 | A | `start 30m api,api` | [api] once |
 | G09 | A | `START 2H` | 120 min |
 | G10 | A | `start 30m -- a -- b` | message `a -- b` |
 | G11 | A | `start 30m — phone dash` | message `phone dash` (em dash) |
 | G12 | A | `start 30m --` | no message |
 | G13 | A | `start 30m -- <!channel> <@U123\|someone> & "q"` | message `&lt;!channel&gt; &lt;@U123\|max&gt; &amp; "q"` (Slack-escaped form) |
-| G14 | A | `start 30m -- api PROD 99m` | env INTEG, targets all; message `api PROD 99m` (never parsed) |
+| G14 | A | `start 30m -- api PROD 99m` | env integ, targets all; message `api PROD 99m` (never parsed) |
 | G15 | A | `start 30m -- line1⏎line2` | message `line1 line2` |
 | G16 | C | `start 30m` | error `env_required` |
 | G17 | A | `start` | error `duration_missing` |
@@ -378,7 +378,7 @@ Channel fixtures: **A** has envs `INTEG`, `PROD`, default `INTEG`, targets `api`
 | G30 | A | `start ３０m` (fullwidth digits) | error `unknown_env_or_target` |
 | G31 | A | `start 30m -- ` + 300 × `x` | accepted |
 | G32 | A | `end` | end, no env (all envs), all targets |
-| G33 | A | `end PROD api` | end, PROD, [api] |
+| G33 | A | `end PROD api` | end, prod, [api] |
 | G34 | A | `end -- deploy done` | end, no env, message `deploy done` |
 | G35 | A | `end 30m` | error `unexpected_duration` |
 | G36 | C | `end` | end, no env, [api] (no `env_required` for `end`) |
@@ -411,7 +411,7 @@ Unit tests run with a fake Grafana and a fake Slack client. Live tests (L) run o
 | DWA-CFG-003 | T-CFG-3: each rule of DWA-CFG-006 has a bad file; start exits 2 and prints all errors. |
 | DWA-CFG-004 | T-CFG-4: SIGHUP with a good file changes behavior; SIGHUP with a bad file keeps the old one. |
 | DWA-CFG-005 | T-CFG-5: lookup is by channel id; the `label` is ignored. |
-| DWA-CFG-006, 008, 010–012 | T-CFG-6: table-driven bad configs, one row per rejection in DWA-CFG-006, 008 and 012 (a mute definition of 100 entries is refused and one of 99 loads and gives a marker that parses; env named `30m`, `123` or `a:b`; target named `2h`; target equal to env; case-only duplicates; no target; missing or extra env mute; unknown version; empty `matchers`; trailing slash in `url`; `max_duration` below `min_duration`; unknown `env_max_duration` key; an `env_max_duration` key with an uppercase letter; regex without `allow_regex`; regex `.*`; empty matcher value; an `on_partial` value other than `keep` or `rollback`; empty channel `auth` block; these are invalid; valid replacement cases such as a channel `auth` with `allow_users` only, whose group list is then empty and does not inherit the global groups, load without error); T-CFG-9: two `instance` values on one Grafana do not see each other's silences. |
+| DWA-CFG-006, 008, 010–012 | T-CFG-6: table-driven bad configs, one row per rejection in DWA-CFG-006, 008 and 012 (a mute definition of 100 entries is refused and one of 99 loads and gives a marker that parses; env named `30m`, `123` or `a:b`; an environment, `default_environment`, mute-definition key or target with an uppercase letter; target named `2h`; target equal to env; env listed twice; no target; missing or extra env mute; unknown version; empty `matchers`; trailing slash in `url`; `max_duration` below `min_duration`; unknown `env_max_duration` key; an `env_max_duration` key with an uppercase letter; regex without `allow_regex`; regex `.*`; empty matcher value; an `on_partial` value other than `keep` or `rollback`; empty channel `auth` block; these are invalid; valid replacement cases such as a channel `auth` with `allow_users` only, whose group list is then empty and does not inherit the global groups, load without error); T-CFG-9: two `instance` values on one Grafana do not see each other's silences. |
 | DWA-CFG-013, DWA-GRA-004 | T-CFG-11: a `max_message_length` above 500 minus the computed overhead is rejected (with and without `marker_key_env`, with the longest target and environment names); the marker plus the longest message never exceeds 500 characters in a property test; `limits.instance` outside `[a-z0-9]{1,16}` is rejected. |
 | DWA-CFG-007, DWA-CMD-009, DWA-MSG-004 | T-CFG-7: a message that looks like a matcher (`target_id=x`, regex) leaves every Grafana request body unchanged except the comment. |
 | DWA-CFG-009 | T-CFG-10: `check-config --dry-run` prints match counts and refuses above `max_matched`; **L-CFG-1** (done, F12): while a real alert fires, the matching entry counts 1 and the others 0. |

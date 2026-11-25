@@ -26,7 +26,7 @@ Licence: Apache-2.0 ([`LICENSE`](LICENSE), [`NOTICE`](NOTICE)). Security reports
 ## How it works
 
 - **Channels map to targets.** The configuration maps a Slack channel id to targets (`api`, `web`,
-  …) and environments (`INTEG`, `PROD`, …). Each target has, per environment, a list of Grafana
+  …) and environments (`integ`, `prod`, …; lowercase in the configuration, any case in commands). Each target has, per environment, a list of Grafana
   matcher sets. Users never type a host name, a label or a matcher; they pick configured targets.
 - **One silence per matcher set.** `start` creates one Grafana silence per entry, with a marker
   line at the start of the comment: `dwa:v1 w=<window> ch=<channel> env=<ENV> t=<target> …`. The

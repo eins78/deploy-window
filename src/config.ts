@@ -70,7 +70,7 @@ export class ConfigInvalid extends Error {
 }
 
 const KEYWORDS = new Set(['start', 'end', 'list', 'help']);
-const ENV_NAME = /^[A-Za-z][A-Za-z0-9_.-]{0,31}$/;
+const ENV_NAME = /^[a-z][a-z0-9_.-]{0,31}$/;
 const TARGET_NAME = /^[a-z0-9][a-z0-9_.-]{0,62}$/;
 const SLACK_ID = /^[A-Z0-9]{1,16}$/;
 const ENV_VAR = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -197,7 +197,8 @@ function validateChannel(
   const envByLower = new Map<string, string>();
   raw.environments.forEach((env, i) => {
     const p = at(`environments[${String(i)}]`);
-    if (!ENV_NAME.test(env)) errors.push({ path: p, message: `environment "${env}" must match [A-Za-z][A-Za-z0-9_.-]{0,31}` });
+    if (env !== env.toLowerCase()) errors.push({ path: p, message: `environment names are lowercase: write "${env.toLowerCase()}"` });
+    else if (!ENV_NAME.test(env)) errors.push({ path: p, message: `environment "${env}" must match [a-z][a-z0-9_.-]{0,31}` });
     else if (KEYWORDS.has(env.toLowerCase())) errors.push({ path: p, message: `environment "${env}" is a command keyword` });
     else if (parseDuration(env) !== undefined) errors.push({ path: p, message: `environment "${env}" looks like a duration` });
     if (envByLower.has(env.toLowerCase())) errors.push({ path: p, message: `environment "${env}" is listed twice (names are case-insensitive)` });
@@ -208,7 +209,9 @@ function validateChannel(
   let defaultEnvironment: string | undefined;
   if (raw.default_environment !== undefined) {
     defaultEnvironment = envByLower.get(raw.default_environment.toLowerCase());
-    if (defaultEnvironment === undefined) {
+    if (raw.default_environment !== raw.default_environment.toLowerCase()) {
+      errors.push({ path: at('default_environment'), message: `default_environment is lowercase: write "${raw.default_environment.toLowerCase()}"` });
+    } else if (defaultEnvironment === undefined) {
       errors.push({ path: at('default_environment'), message: `"${raw.default_environment}" is not in environments` });
     }
   }
@@ -242,28 +245,26 @@ function validateChannel(
   const targetNames = Object.keys(raw.targets);
   if (targetNames.length === 0) errors.push({ path: at('targets'), message: 'a channel needs at least one target' });
   const targets = new Map<string, Map<string, Entry[]>>();
-  const targetByLower = new Map<string, string>();
   for (const name of targetNames) {
     const tp = at(`targets.${name}`);
-    if (!TARGET_NAME.test(name)) errors.push({ path: tp, message: `target "${name}" must match [a-z0-9][a-z0-9_.-]{0,62}` });
+    if (name !== name.toLowerCase()) errors.push({ path: tp, message: `target names are lowercase: write "${name.toLowerCase()}"` });
+    else if (!TARGET_NAME.test(name)) errors.push({ path: tp, message: `target "${name}" must match [a-z0-9][a-z0-9_.-]{0,62}` });
     else if (/^[0-9]+$/.test(name)) errors.push({ path: tp, message: `target "${name}" is all digits` });
     else if (parseDuration(name) !== undefined) errors.push({ path: tp, message: `target "${name}" looks like a duration` });
     if (KEYWORDS.has(name.toLowerCase())) errors.push({ path: tp, message: `target "${name}" is a command keyword` });
     if (envByLower.has(name.toLowerCase())) errors.push({ path: tp, message: `target "${name}" equals an environment name` });
-    if (targetByLower.has(name.toLowerCase())) errors.push({ path: tp, message: `target "${name}" differs from another only in case` });
-    targetByLower.set(name.toLowerCase(), name);
 
     const defs = raw.targets[name] ?? {};
     const byEnv = new Map<string, Entry[]>();
     for (const [envKey, entries] of Object.entries(defs)) {
       const env = envByLower.get(envKey.toLowerCase());
       const ep = `${tp}.${envKey}`;
-      if (env === undefined) {
-        errors.push({ path: ep, message: `"${envKey}" is not in environments` });
+      if (envKey !== envKey.toLowerCase()) {
+        errors.push({ path: ep, message: `mute definition keys are lowercase: write "${envKey.toLowerCase()}"` });
         continue;
       }
-      if (byEnv.has(env)) {
-        errors.push({ path: ep, message: `a second mute definition for ${env} (names are case-insensitive)` });
+      if (env === undefined) {
+        errors.push({ path: ep, message: `"${envKey}" is not in environments` });
         continue;
       }
       if (entries.length === 0) errors.push({ path: ep, message: 'a mute definition needs at least one entry' });

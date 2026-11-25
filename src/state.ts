@@ -83,7 +83,8 @@ export function windowsOf(own: OwnSilence[]): Map<string, WindowView> {
       w = {
         id: m.windowId,
         channelId: m.channelId,
-        env: m.env,
+        // Silences made before config names were lowercase carry `env=PROD`; the config says `prod`.
+        env: m.env.toLowerCase(),
         userId: m.userId,
         ts: m.ts,
         message: m.message,

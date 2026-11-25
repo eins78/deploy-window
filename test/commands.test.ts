@@ -38,7 +38,7 @@ void describe('start', () => {
     assert.ok(post);
     assert.equal(m?.ts, post.ts);
     assert.equal(m?.channelId, CH_A);
-    assert.equal(m?.env, 'PROD');
+    assert.equal(m?.env, 'prod');
     assert.equal(m?.target, 'api');
     assert.equal(m?.entries, 2);
     assert.equal(m?.userId, USER);
@@ -144,7 +144,7 @@ void describe('limits', () => {
   void it('conflict detection is by name: two names with identical matchers do not conflict (T-ENV-3)', async () => {
     const h = makeHarness({
       config: yamlWith((d) => {
-        d.channels[CH_A].targets.web.PROD = d.channels[CH_A].targets.api.PROD;
+        d.channels[CH_A].targets.web.prod = d.channels[CH_A].targets.api.prod;
       }),
     });
     await h.run('start 30m PROD api');
@@ -418,7 +418,7 @@ void describe('end', () => {
     assert.deepEqual(h.grafana.active().map((s) => s.matchers[0]?.value), ['example-prod-web']);
     assert.match(h.slack.lastUpdate(), /\*partly ended\*/);
     await h.run('list');
-    assert.match(h.slack.lastEphemeral(), /PROD: web;/);
+    assert.match(h.slack.lastEphemeral(), /prod: web;/);
     assert.doesNotMatch(h.slack.lastEphemeral(), /incomplete/);
   });
 

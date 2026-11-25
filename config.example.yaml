@@ -27,23 +27,23 @@ channels:
   # Keyed by channel id, never by name. Do not map a channel shared with another organization.
   C0EXAMPLE01:
     label: "#deploys-example"
-    environments: [INTEG, PROD]
-    default_environment: INTEG
+    environments: [integ, prod]
+    default_environment: integ
     select: all                           # all | explicit
     on_partial: rollback                  # rollback (default) | keep
     max_duration: 2h
-    env_max_duration: {prod: 1h}          # keys in lowercase; caps PROD
+    env_max_duration: {prod: 1h}          # keys in lowercase; caps prod
     targets:
       api:
-        INTEG:
+        integ:
           - matchers: [{name: target_id, value: example-integ-api}]
-        PROD:
+        prod:
           - matchers: [{name: target_id, value: example-prod-api}]
           - matchers: [{name: target_id, value: example-prod-api-worker}]
       web:
-        INTEG:
+        integ:
           - matchers: [{name: target_id, value: example-integ-web}]
-        PROD:
+        prod:
           # one silence for several hosts: an equality matcher plus one regex matcher
           - allow_regex: true
             matchers:
