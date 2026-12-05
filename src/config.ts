@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { load as loadYaml } from 'js-yaml';
 import { z } from 'zod';
 import { parseDuration } from './duration.js';
-import { MAX_COMMENT, markerOverhead } from './marker.js';
+import { MAX_COMMENT, MAX_ENTRIES, markerOverhead } from './marker.js';
 import { hasTokenShape } from './message.js';
 
 export const DEFAULT_CONFIG_PATH = '/etc/deploy-window/config.yaml';
@@ -267,6 +267,9 @@ function validateChannel(
         continue;
       }
       if (entries.length === 0) errors.push({ path: ep, message: 'a mute definition needs at least one entry' });
+      else if (entries.length > MAX_ENTRIES) {
+        errors.push({ path: ep, message: `at most ${String(MAX_ENTRIES)} entries per mute definition (the marker counts them in two digits), not ${String(entries.length)}` });
+      }
       byEnv.set(
         env,
         entries.map((entry, i) => {
