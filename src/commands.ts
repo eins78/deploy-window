@@ -197,7 +197,7 @@ export class DeployWindowApp {
   }
 
   private async find(config: Config): Promise<FindResult> {
-    return classify(await this.d.grafana.listSilences(), config.limits.instance, this.d.markerKey);
+    return classify(await this.d.grafana.listSilences(), config.limits.instance, this.d.markerKey, config.limits);
   }
 
   private grafanaDown(cmd: SlashCommand, e: unknown): Promise<void> {

@@ -107,6 +107,9 @@ Rotate a token when it expires, when staff change, or when it may have leaked (D
 - **Marker key (`marker_key_env`):** a new key makes the silences of running windows look foreign
   (they show as "foreign marker" in `list` and DWA will not end them). Rotate the key when no window
   is active, or end the old windows by hand in Grafana (see below).
+- **Lowering `limits.max_duration` (with a marker key):** a running window that ends later than the new
+  maximum allows (counted from its announcement) shows as "foreign marker" in `list` and DWA will not end
+  it. Lower the maximum when no window is active, or end such windows by hand in Grafana.
 
 Running windows are not affected by a token rotation: they live in Grafana as silences.
 

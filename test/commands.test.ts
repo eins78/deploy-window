@@ -444,6 +444,36 @@ void describe('channels and state', () => {
     assert.equal(parseMarker(h.grafana.creates[0]?.comment ?? '', 'dwa', Buffer.from('secret-key')).kind, 'own');
   });
 
+  void it('signed markers: a silence that ends later than any window can is foreign (T-ST-6)', async () => {
+    const h = makeHarness({ markerKey: Buffer.from('secret-key') });
+    await h.run('start 4h INTEG api'); // the longest window the configuration allows
+    assert.match(h.slack.lastUpdate(), /\*active\*/);
+    await h.run('list');
+    assert.match(h.slack.lastEphemeral(), /`\w{8}` INTEG: api;/);
+    const comment = h.grafana.silences[0]?.comment ?? '';
+    await h.run('end');
+    // The same signed header on a silence of another origin that runs for 60 days, found 3 days later.
+    h.grafana.silences.push({
+      id: 'copy0001',
+      state: 'active',
+      comment,
+      createdBy: 'someone',
+      startsAt: new Date(T0).toISOString(),
+      endsAt: new Date(T0 + 60 * 86_400_000).toISOString(),
+      matchers: [{ name: 'target_id', value: 'example-unrelated', isRegex: false }],
+    });
+    h.clock.t += 3 * 86_400_000;
+    const updates = h.slack.updates.length;
+    await h.run('list', CH_A, USER2);
+    assert.match(h.slack.lastEphemeral(), /1 silence\(s\) with a foreign marker/);
+    await h.run('end', CH_A, USER2);
+    assert.match(h.slack.lastEphemeral(), /No active window/);
+    assert.deepEqual(h.grafana.active().map((s) => s.id), ['copy0001']);
+    assert.equal(h.slack.updates.length, updates);
+    await h.run('start 30m INTEG api', CH_A, USER2); // not refused as a conflict
+    assert.match(h.slack.lastUpdate(), /\*active\*/);
+  });
+
   void it('start and end of one channel serialize; other channels run in parallel (T-GEN-4)', async () => {
     const h = makeHarness();
     let release: () => void = () => undefined;
