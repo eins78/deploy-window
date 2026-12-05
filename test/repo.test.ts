@@ -46,7 +46,7 @@ void describe('two example configurations on the same code (T-CFG-8, DWA-OPS-006
     const h = makeHarness({ config });
     const run = (t: string) => h.run(t, 'C0ORGB0001', 'U0ORGB0001');
     await run('start 30m');
-    assert.match(h.slack.lastEphemeral(), /Name at least one target: shop, mail/);
+    assert.match(h.slack.lastEphemeral(), /Name at least one target: SHOP, MAIL/);
     await run('start 9m shop');
     assert.match(h.slack.lastEphemeral(), /duration_too_short/);
     await run(`start 30m shop -- ${'x'.repeat(201)}`);

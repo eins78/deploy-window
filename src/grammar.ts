@@ -1,7 +1,7 @@
 // Command grammar (spec section 5.1). Pure: no Slack, no Grafana.
 import type { ChannelConfig } from './config.js';
 import { parseDuration } from './duration.js';
-import { codePointLength, normalizeMessage } from './message.js';
+import { codePointLength, normalizeMessage, shown, shownList } from './message.js';
 
 export const ERROR_CODES = [
   'unknown_subcommand',
@@ -129,7 +129,7 @@ export function parseCommand(text: string, channel: ChannelConfig, limits: Gramm
     note('unknown_env_or_target', `"${token}" is not an environment or target of this channel`);
   }
   if (sub === 'start' && durations.length > 1) note('duplicate_duration', 'give one duration');
-  if (envs.length > 1) note('duplicate_env', `give one environment, not ${envs.join(' and ')}`);
+  if (envs.length > 1) note('duplicate_env', `give one environment, not ${envs.map(shown).join(' and ')}`);
   for (const code of ERROR_CODES) {
     const detail = found.get(code);
     if (detail !== undefined) return fail(code, detail);
@@ -158,7 +158,7 @@ export function parseCommand(text: string, channel: ChannelConfig, limits: Gramm
   const cap = capFor(channel, limits, env);
   if (duration > cap) return fail('duration_too_long', `the maximum here is ${String(cap)} minutes`);
   if (env === undefined) {
-    return fail('env_required', `name an environment: ${channel.environments.join(', ')}`);
+    return fail('env_required', `name an environment: ${shownList(channel.environments)}`);
   }
   if (codePointLength(message) > limits.maxMessageLength) {
     return fail('message_too_long', `the message has more than ${String(limits.maxMessageLength)} characters`);
@@ -175,7 +175,7 @@ export function helpText(command: string, channel: ChannelConfig | undefined): s
     'Durations: `30m`, `2h`, `1h30m`. Targets are separated by spaces or commas. Text after `--` is a note for people.',
   ];
   if (channel) {
-    lines.push(`Environments: ${channel.environments.join(', ')}. Targets: ${[...channel.targets.keys()].join(', ')}.`);
+    lines.push(`Environments: ${shownList(channel.environments)}. Targets: ${shownList(channel.targets.keys())}.`);
   }
   return lines.join('\n');
 }

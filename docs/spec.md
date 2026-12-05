@@ -21,7 +21,7 @@ DWA has no AI, no LLM, no interpretation of free text and no database. It has a 
 | Term | Meaning |
 |---|---|
 | Target | A named thing that a channel can put into a window, for example `api`. A target has one mute definition per environment. |
-| Environment | A lowercase label such as `integ` or `prod` (commands may spell it in any case). A channel lists its environments. The environment selects which mute definition of a target applies. |
+| Environment | A lowercase label such as `integ` or `prod` (commands may spell it in any case; every text that people read shows it in uppercase). A channel lists its environments. The environment selects which mute definition of a target applies. |
 | Mute definition | A list of silence entries. Each entry is a set of Grafana matchers. |
 | Window | One successful `start`. It has an id, a channel, an environment, a set of targets, an end time, a user and an optional message. |
 | Silence | One Grafana silence created for one entry of one target in a window. |
@@ -153,7 +153,7 @@ channels:
 
 ### 5.1 Grammar
 
-Slack delivers the text after the command name in the field `text`. The grammar applies to that text. Keywords, environment names and target names are case-insensitive; DWA matches them with the canonical spelling from the configuration.
+Slack delivers the text after the command name in the field `text`. The grammar applies to that text. Keywords, environment names and target names are case-insensitive; DWA matches them with the canonical spelling from the configuration (lowercase). Every string that a person reads shows environment and target names in uppercase: the announcement, command replies, errors that list names and the help text. The marker in the silence comment and the audit log keep the lowercase spelling, and a token that the user typed is echoed as typed.
 
 ```
 text        = [ head ] [ SEP message ]                 ; SEP: see DWA-CMD-004
@@ -411,6 +411,7 @@ Unit tests run with a fake Grafana and a fake Slack client. Live tests (L) run o
 | DWA-CFG-003 | T-CFG-3: each rule of DWA-CFG-006 has a bad file; start exits 2 and prints all errors. |
 | DWA-CFG-004 | T-CFG-4: SIGHUP with a good file changes behavior; SIGHUP with a bad file keeps the old one. |
 | DWA-CFG-005 | T-CFG-5: lookup is by channel id; the `label` is ignored. |
+| DWA-CMD-* (display) | T-DSP-1: the announcement, the replies of `start`, `end` and `list`, the errors that list names and the help text show environment and target names in uppercase; the marker stays lowercase. |
 | DWA-CFG-006, 008, 010–012 | T-CFG-6: table-driven bad configs, one row per rejection in DWA-CFG-006, 008 and 012 (a mute definition of 100 entries is refused and one of 99 loads and gives a marker that parses; env named `30m`, `123` or `a:b`; an environment, `default_environment`, mute-definition key or target with an uppercase letter; target named `2h`; target equal to env; env listed twice; no target; missing or extra env mute; unknown version; empty `matchers`; trailing slash in `url`; `max_duration` below `min_duration`; unknown `env_max_duration` key; an `env_max_duration` key with an uppercase letter; regex without `allow_regex`; regex `.*`; empty matcher value; an `on_partial` value other than `keep` or `rollback`; empty channel `auth` block; these are invalid; valid replacement cases such as a channel `auth` with `allow_users` only, whose group list is then empty and does not inherit the global groups, load without error); T-CFG-9: two `instance` values on one Grafana do not see each other's silences. |
 | DWA-CFG-013, DWA-GRA-004 | T-CFG-11: a `max_message_length` above 500 minus the computed overhead is rejected (with and without `marker_key_env`, with the longest target and environment names); the marker plus the longest message never exceeds 500 characters in a property test; `limits.instance` outside `[a-z0-9]{1,16}` is rejected. |
 | DWA-CFG-007, DWA-CMD-009, DWA-MSG-004 | T-CFG-7: a message that looks like a matcher (`target_id=x`, regex) leaves every Grafana request body unchanged except the comment. |

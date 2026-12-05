@@ -38,3 +38,13 @@ export function hasTokenShape(text: string): boolean {
   TOKEN_SHAPES.lastIndex = 0;
   return found;
 }
+
+/** Environment and target names are lowercase in the configuration and in markers, and uppercase for people. */
+export function shown(name: string): string {
+  return name.toUpperCase();
+}
+
+/** A list of names for people: uppercase, joined with `, `. */
+export function shownList(names: Iterable<string>): string {
+  return [...names].map(shown).join(', ');
+}
