@@ -500,6 +500,27 @@ void describe('channels and state', () => {
     assert.match(h.slack.lastUpdate(), /\*active\*/);
   });
 
+  void it('the message read back from a silence is normalised and cut like a typed one (T-MSG-4)', async () => {
+    const h = makeHarness();
+    await h.run('start 30m INTEG api -- release 2.4');
+    const s = h.grafana.silences[0];
+    assert.ok(s);
+    const head = s.comment.slice(0, s.comment.indexOf(' | '));
+    const stored = `line one\n*Deploy window* \`zzzzzzzz\` · *ended*\u202E\u200Bline\u2028two ${'x'.repeat(800)}`;
+    s.comment = `${head} | ${stored}`;
+    await h.run('list');
+    const listed = h.slack.lastEphemeral();
+    assert.equal(listed.split('\n').length, 1); // one line for the one window
+    assert.doesNotMatch(listed, /[\u202E\u200B\u2028]/u);
+    assert.match(listed, /line one \*Deploy window\*/);
+    assert.ok(Array.from(listed.split(' — ')[1] ?? '').length <= 300); // limits.max_message_length
+    await h.run('end');
+    const edit = h.slack.lastUpdate();
+    assert.doesNotMatch(edit, /[\u202E\u200B\u2028]/u);
+    assert.equal(edit.split('\n').filter((l) => l.startsWith('> ')).length, 1);
+    assert.equal(edit.split('\n').filter((l) => /^\*Deploy window\*/.test(l)).length, 1);
+  });
+
   void it('start and end of one channel serialize; other channels run in parallel (T-GEN-4)', async () => {
     const h = makeHarness();
     let release: () => void = () => undefined;

@@ -2,6 +2,7 @@
 import type { Config, Matcher } from './config.js';
 import type { Silence } from './grafana.js';
 import { type ParsedMarker, parseMarker } from './marker.js';
+import { normalizeMessage } from './message.js';
 
 export interface OwnSilence {
   silence: Silence;
@@ -46,12 +47,18 @@ function outlivesWindow(marker: ParsedMarker, silence: Silence, maxDuration: num
   return !(end <= Number(marker.ts) * 1000 + maxDuration * 60_000 + TS_SKEW_MS);
 }
 
+/** DWA-MSG-002: the text after the separator is unsigned, so it gets the clean-up a typed message gets. */
+function readBack(message: string, limits?: Pick<Config['limits'], 'maxMessageLength'>): string {
+  const clean = normalizeMessage(message);
+  return limits === undefined ? clean : Array.from(clean).slice(0, limits.maxMessageLength).join('').trim();
+}
+
 /** DWA-GRA-004/005: keep only live silences with this deployment's marker prefix. */
 export function classify(
   silences: Silence[],
   instance: string,
   key?: Buffer,
-  limits?: Pick<Config['limits'], 'maxDuration'>,
+  limits?: Pick<Config['limits'], 'maxDuration' | 'maxMessageLength'>,
 ): FindResult {
   const own: OwnSilence[] = [];
   const foreign: ForeignSilence[] = [];
@@ -60,7 +67,7 @@ export function classify(
     const p = parseMarker(s.comment, instance, key);
     if (p.kind === 'own' && key !== undefined && limits !== undefined && outlivesWindow(p.marker, s, limits.maxDuration)) {
       foreign.push({ silence: s, channelId: p.marker.channelId });
-    } else if (p.kind === 'own') own.push({ silence: s, marker: p.marker });
+    } else if (p.kind === 'own') own.push({ silence: s, marker: { ...p.marker, message: readBack(p.marker.message, limits) } });
     else if (p.kind === 'foreign') foreign.push({ silence: s, channelId: p.channelId });
   }
   return { own, foreign };
