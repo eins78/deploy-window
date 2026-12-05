@@ -319,6 +319,40 @@ void describe('two instances (T-LIM-5, T-DEP-6)', () => {
   });
 });
 
+void describe('two instances, mirrored (T-LIM-5)', () => {
+  void it('the lower window id expires a higher one that passed its own check first', async () => {
+    const h = makeHarness();
+    // The other instance created window "zzzzzzzz" for the same pair and finished its check before our silences
+    // existed, so it never withdraws itself: only we can.
+    let injected = false;
+    h.grafana.onCreate = () => {
+      if (!injected) {
+        injected = true;
+        h.grafana.silences.push({
+          id: 'other1',
+          state: 'active',
+          comment: `dwa:v1 w=zzzzzzzz ch=${CH_A} env=INTEG t=api n=1 u=${USER2} ts=1768471200.999999`,
+          createdBy: 'x',
+          startsAt: new Date(T0).toISOString(),
+          endsAt: new Date(T0 + 1_800_000).toISOString(),
+          matchers: [{ name: 'target_id', value: 'example-integ-api', isRegex: false }],
+        });
+      }
+      return 'ok';
+    };
+    h.idQueue.push('aaaaaaaa');
+    await h.run('start 30m INTEG api');
+    assert.deepEqual(h.grafana.active().map((s) => s.id), ['sil0001']); // ours; the other one was expired
+    assert.match(h.slack.lastUpdate(), /\*active\*/);
+    assert.match(h.slack.lastUpdate(), /`zzzzzzzz`.*withdrawn/);
+    const notice = h.slack.posts.find((p) => p.threadTs === '1768471200.999999');
+    assert.match(notice?.text ?? '', /`zzzzzzzz`.*withdrawn.*`aaaaaaaa`/);
+    assert.equal(audits(h.lines, 'race_withdrew')[0]?.withdrawn, 'zzzzzzzz');
+    await h.run('end'); // one window left, so a bare end works
+    assert.equal(h.grafana.active().length, 0);
+  });
+});
+
 void describe('end', () => {
   void it('ends the one active window and replies in its thread (T-END-1, T-ANN-2)', async () => {
     const h = makeHarness();
