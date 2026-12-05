@@ -23,7 +23,8 @@ export interface WindowView {
   channelId: string;
   env: string;
   userId: string;
-  ts: string;
+  /** The announcement. Undefined when the silences of the window name different ones: none can be trusted. */
+  ts: string | undefined;
   message: string;
   startsAt: Date;
   endsAt: Date;
@@ -85,6 +86,7 @@ export function windowsOf(own: OwnSilence[]): Map<string, WindowView> {
       };
       out.set(m.windowId, w);
     }
+    if (w.ts !== m.ts) w.ts = undefined;
     const start = new Date(o.silence.startsAt);
     const end = new Date(o.silence.endsAt);
     if (start < w.startsAt) w.startsAt = start;

@@ -28,6 +28,9 @@ Out of scope: Slack, Grafana and the host the app runs on.
 - **The marker.** The app only touches silences whose comment starts with its own marker
   (`<instance>:v1`). It never modifies or expires any other silence. An optional HMAC key signs the
   marker (`marker_key_env`).
+  Set it: without a key, anyone who can write silences in the same Grafana organization can write
+  a marker, and DWA logs `marker_key_unset` at start. A signed marker is bound to the announcement
+  and to a silence that ends within `limits.max_duration`.
 - **Secrets stay in the environment.** Tokens are read from environment variables named in the
   configuration; the configuration file itself is rejected if it holds a token-shaped value. Logged
   text has the token values and token-shaped strings redacted.

@@ -334,6 +334,32 @@ void describe('end', () => {
     assert.equal(audits(h.lines, 'end')[0]?.user, USER2);
   });
 
+  void it('silences of one window that name different announcements: end edits none of them (T-ST-6)', async () => {
+    const h = makeHarness();
+    await h.run('start 30m INTEG api'); // announcement 1
+    await h.run('start 30m PROD'); // announcement 2
+    const [integ] = h.grafana.silences;
+    const prodId = markerOf(h.grafana.silences[1]?.comment ?? '')?.windowId;
+    assert.ok(integ && prodId);
+    const other = markerOf(integ.comment)?.ts ?? '';
+    // One more silence of the PROD window id, listed first, whose marker names announcement 1.
+    h.grafana.silences.unshift({
+      ...integ,
+      id: 'extra0001',
+      comment: `dwa:v1 w=${prodId} ch=${CH_A} env=PROD t=api n=2 u=${USER} ts=${other}`,
+    });
+    const updates = h.slack.updates.length;
+    await h.run('list');
+    assert.match(h.slack.lastEphemeral(), /`\w{8}` PROD:/); // still a window
+    await h.run('start 30m PROD', CH_A, USER2);
+    assert.match(h.slack.lastEphemeral(), /already active/); // still counts for the conflict check
+    await h.run('end PROD');
+    assert.deepEqual(h.grafana.active().map((s) => s.id), [integ.id]); // PROD ended, INTEG untouched
+    assert.equal(h.slack.updates.length, updates); // no announcement was edited
+    assert.equal(h.slack.posts.at(-1)?.threadTs, undefined); // and no thread was joined
+    assert.match(h.slack.posts.at(-1)?.text ?? '', /ended/);
+  });
+
   void it('no active window (T-END-2)', async () => {
     const h = makeHarness();
     await h.run('end');

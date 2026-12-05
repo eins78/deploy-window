@@ -630,7 +630,7 @@ export class DeployWindowApp {
       }
     }
 
-    await this.publish(ch.id, w.ts, {
+    const ended: Announcement = {
       command: config.slack.command,
       status,
       windowId: w.id,
@@ -647,7 +647,13 @@ export class DeployWindowApp {
           .filter((o) => !failed.some((f) => f.s === o))
           .map((o): SilenceLine => ({ target: o.marker.target, state: 'created', id: o.silence.id })),
       ],
-    });
+    };
+    if (w.ts === undefined) {
+      // DWA-ST-004: the silences of this window name more than one announcement, so none is edited.
+      this.d.log.log('warning', 'announcement_unverified', { channel: ch.id, window: w.id });
+    } else {
+      await this.publish(ch.id, w.ts, ended);
+    }
 
     this.d.log.audit('end', {
       ...base,
