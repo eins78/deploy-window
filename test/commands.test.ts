@@ -6,6 +6,7 @@ import { load } from 'js-yaml';
 import { DeployWindowApp } from '../src/commands.js';
 import { validateConfig } from '../src/config.js';
 import { GrafanaError } from '../src/grafana.js';
+import { helpText } from '../src/grammar.js';
 import { parseMarker } from '../src/marker.js';
 import { RateLimit } from '../src/memory.js';
 import { audits, CH_A, CH_B, CH_C, cmd, FIXTURE_YAML, makeHarness, STRANGER, T0, USER, USER2 } from './helpers.js';
@@ -38,7 +39,7 @@ void describe('start', () => {
     assert.ok(post);
     assert.equal(m?.ts, post.ts);
     assert.equal(m?.channelId, CH_A);
-    assert.equal(m?.env, 'PROD');
+    assert.equal(m?.env, 'prod');
     assert.equal(m?.target, 'api');
     assert.equal(m?.entries, 2);
     assert.equal(m?.userId, USER);
@@ -73,7 +74,7 @@ void describe('start', () => {
   void it('select: explicit with no target replies with the list and does nothing (T-CHN-3)', async () => {
     const h = makeHarness({ config: yamlWith((d) => { d.channels[CH_A].select = 'explicit'; }) });
     await h.run('start 30m');
-    assert.match(h.slack.lastEphemeral(), /Name at least one target: api, web/);
+    assert.match(h.slack.lastEphemeral(), /Name at least one target: API, WEB/);
     assert.equal(h.grafana.creates.length, 0);
     assert.equal(h.slack.posts.length, 0);
     await h.run('end');
@@ -144,7 +145,7 @@ void describe('limits', () => {
   void it('conflict detection is by name: two names with identical matchers do not conflict (T-ENV-3)', async () => {
     const h = makeHarness({
       config: yamlWith((d) => {
-        d.channels[CH_A].targets.web.PROD = d.channels[CH_A].targets.api.PROD;
+        d.channels[CH_A].targets.web.prod = d.channels[CH_A].targets.api.prod;
       }),
     });
     await h.run('start 30m PROD api');
@@ -225,7 +226,7 @@ void describe('partial failure', () => {
     h.grafana.onCreate = (_s, n) => (n === 2 ? reject() : 'ok');
     await h.run('start 30m INTEG');
     assert.match(h.slack.lastUpdate(), /\*partial\*/);
-    assert.match(h.slack.lastUpdate(), /web: failed \(rejected\)/);
+    assert.match(h.slack.lastUpdate(), /WEB: failed \(rejected\)/);
     assert.equal(h.grafana.active().length, 1);
   });
 
@@ -418,7 +419,7 @@ void describe('end', () => {
     assert.deepEqual(h.grafana.active().map((s) => s.matchers[0]?.value), ['example-prod-web']);
     assert.match(h.slack.lastUpdate(), /\*partly ended\*/);
     await h.run('list');
-    assert.match(h.slack.lastEphemeral(), /PROD: web;/);
+    assert.match(h.slack.lastEphemeral(), /PROD: WEB;/);
     assert.doesNotMatch(h.slack.lastEphemeral(), /incomplete/);
   });
 
@@ -427,7 +428,7 @@ void describe('end', () => {
     h.grafana.onCreate = (_s, n) => (n === 2 ? new GrafanaError('rejected', 'x', 400) : 'ok');
     await h.run('start 30m PROD');
     await h.run('list');
-    assert.match(h.slack.lastEphemeral(), /api \(incomplete: 1 of 2\)/);
+    assert.match(h.slack.lastEphemeral(), /API \(incomplete: 1 of 2\)/);
   });
 
   void it('end tries every silence and reports the ones that remain (T-FAIL-3)', async () => {
@@ -509,7 +510,7 @@ void describe('channels and state', () => {
     await h.run('start 4h INTEG api'); // the longest window the configuration allows
     assert.match(h.slack.lastUpdate(), /\*active\*/);
     await h.run('list');
-    assert.match(h.slack.lastEphemeral(), /`\w{8}` INTEG: api;/);
+    assert.match(h.slack.lastEphemeral(), /`\w{8}` INTEG: API;/);
     const comment = h.grafana.silences[0]?.comment ?? '';
     await h.run('end');
     // The same signed header on a silence of another origin that runs for 60 days, found 3 days later.
@@ -722,7 +723,7 @@ void describe('end with named targets (council finding 2)', () => {
     await h.run('start 30m PROD api');
     await h.run('end PROD api web');
     assert.equal(h.grafana.active().length, 0);
-    assert.match(h.slack.posts.at(-1)?.text ?? '', /Not part of this window, so not ended: web\./);
+    assert.match(h.slack.posts.at(-1)?.text ?? '', /Not part of this window, so not ended: WEB\./);
   });
   void it('the rate limit message follows the configured limit (council finding 4)', async () => {
     const h = makeHarness();
@@ -740,5 +741,52 @@ void describe('end with named targets (council finding 2)', () => {
     await h.run('start 30m PROD api', CH_A, USER2);
     assert.match(h.slack.lastEphemeral(), /Too many starts/);
     assert.equal(lists(), before);
+  });
+});
+
+// The configuration and the markers hold lowercase names; every string that a person reads shows them in uppercase.
+void describe('names are shown in uppercase', () => {
+  void it('announcement: environment, target list and per-target lines', async () => {
+    const h = makeHarness();
+    await h.run('start 30m prod -- release 2.4');
+    const text = h.slack.lastUpdate();
+    assert.match(text, /\*active\* · PROD\n/);
+    assert.match(text, /Targets: API, WEB\n/);
+    assert.match(text, /• API: silenced/);
+    assert.match(text, /• WEB: silenced/);
+    assert.doesNotMatch(text, /\b(prod|api|web)\b/);
+    assert.equal(markerOf(h.grafana.creates[0]?.comment ?? '')?.env, 'prod'); // the marker stays lowercase data
+  });
+  void it('start reply, conflict and list', async () => {
+    const h = makeHarness();
+    await h.run('start 30m prod web');
+    await h.run('start 30m PROD web', CH_A, USER2);
+    assert.match(h.slack.lastEphemeral(), /for these targets in PROD:/);
+    await h.run('list');
+    assert.match(h.slack.lastEphemeral(), /`\w+` PROD: WEB; until /);
+  });
+  void it('end: ended targets, not-in-window targets, several windows', async () => {
+    const h = makeHarness();
+    await h.run('start 30m prod api');
+    await h.run('start 30m integ web');
+    await h.run('end');
+    assert.match(h.slack.lastEphemeral(), /`\w+` INTEG: WEB, by /);
+    assert.match(h.slack.lastEphemeral(), /`\w+` PROD: API, by /);
+    await h.run('end prod api web');
+    const reply = h.slack.posts.at(-1)?.text ?? '';
+    assert.match(reply, /ended by <@\w+>: API\./);
+    assert.match(reply, /so not ended: WEB\./);
+  });
+  void it('errors that list names: duplicate_env, env_required, targets_required', async () => {
+    const h = makeHarness();
+    await h.run('start 30m prod integ');
+    assert.match(h.slack.lastEphemeral(), /give one environment, not PROD and INTEG/);
+    await h.run('start 30m api', CH_C);
+    assert.match(h.slack.lastEphemeral(), /name an environment: INTEG, PROD/);
+  });
+  void it('help text lists environments and targets in uppercase', () => {
+    const channel = yamlWith(() => undefined).channels.get(CH_A);
+    const text = helpText('/deploy', channel);
+    assert.match(text, /Environments: INTEG, PROD\. Targets: API, WEB\./);
   });
 });

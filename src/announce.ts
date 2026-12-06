@@ -1,6 +1,6 @@
 // Text of the announcement, thread replies and list output (DWA-ANN-*, DWA-MSG-003).
 import type { FailureClass } from './grafana.js';
-import { slackEscape } from './message.js';
+import { shown, shownList, slackEscape } from './message.js';
 import { type Block, textBlock } from './slack.js';
 
 export type WindowStatus =
@@ -44,20 +44,20 @@ function silenceText(s: SilenceLine): string {
   const id = s.id === undefined ? '' : ` \`${s.id}\``;
   switch (s.state) {
     case 'created':
-      return `• ${s.target}: silenced${id}`;
+      return `• ${shown(s.target)}: silenced${id}`;
     case 'expired':
-      return `• ${s.target}: ended${id}`;
+      return `• ${shown(s.target)}: ended${id}`;
     case 'failed':
-      return `• ${s.target}: failed (${s.failure ?? 'rejected'})${id}`;
+      return `• ${shown(s.target)}: failed (${s.failure ?? 'rejected'})${id}`;
     case 'expire failed':
-      return `• ${s.target}: still active, could not end it (${s.failure ?? 'rejected'})${id}`;
+      return `• ${shown(s.target)}: still active, could not end it (${s.failure ?? 'rejected'})${id}`;
   }
 }
 
 export function renderAnnouncement(a: Announcement): { text: string; blocks: Block[] } {
   const lines = [
-    `*Deploy window* \`${a.windowId}\` · *${a.status}* · ${a.env}`,
-    `Targets: ${a.targets.join(', ')}`,
+    `*Deploy window* \`${a.windowId}\` · *${a.status}* · ${shown(a.env)}`,
+    `Targets: ${shownList(a.targets)}`,
     `From ${slackDate(a.startsAt)} to ${slackDate(a.endsAt)}, started by <@${a.userId}>`,
   ];
   if (a.message !== '') lines.push(`> ${slackEscape(a.message)}`);

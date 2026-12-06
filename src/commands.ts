@@ -9,7 +9,7 @@ import { type Command, helpText, parseCommand } from './grammar.js';
 import type { Logger } from './log.js';
 import { formatMarker } from './marker.js';
 import type { ChannelLocks, RateLimit } from './memory.js';
-import { commentSafe, slackEscape } from './message.js';
+import { commentSafe, shown, shownList, slackEscape } from './message.js';
 import { type SlackOut, SlackApiError } from './slack.js';
 import { classify, type FindResult, type OwnSilence, sameMatchers, type WindowView, windowsOf } from './state.js';
 
@@ -260,7 +260,7 @@ export class DeployWindowApp {
 
     const targets = c.targets.length > 0 ? c.targets : ch.select === 'all' ? [...ch.targets.keys()] : [];
     if (targets.length === 0) {
-      await refuse('targets_required', `Name at least one target: ${[...ch.targets.keys()].join(', ')}`);
+      await refuse('targets_required', `Name at least one target: ${shownList(ch.targets.keys())}`);
       return;
     }
     const plan: PlanItem[] = [];
@@ -298,7 +298,7 @@ export class DeployWindowApp {
     );
     if (conflicts.length > 0) {
       const list = conflicts.map((w) => `\`${w.id}\` by <@${w.userId}> until ${slackDate(w.endsAt)}`).join('; ');
-      await refuse('conflict', `A window is already active for these targets in ${c.env}: ${list}. Nothing was changed.`, {
+      await refuse('conflict', `A window is already active for these targets in ${shown(c.env)}: ${list}. Nothing was changed.`, {
         conflicting: conflicts.map((w) => w.id),
       });
       return;
@@ -311,11 +311,11 @@ export class DeployWindowApp {
         try {
           count = await this.d.grafana.countAlerts(p.entry.matchers);
         } catch (e) {
-          await refuse('max_matched_unchecked', `Could not count the alerts that the matchers of ${p.target} match (${failureOf(e)}). Nothing was changed.`);
+          await refuse('max_matched_unchecked', `Could not count the alerts that the matchers of ${shown(p.target)} match (${failureOf(e)}). Nothing was changed.`);
           return;
         }
         if (count > maxMatched) {
-          await refuse('limit', `The matchers of ${p.target} match ${String(count)} alerts; the limit is ${String(maxMatched)}. Nothing was changed.`);
+          await refuse('limit', `The matchers of ${shown(p.target)} match ${String(count)} alerts; the limit is ${String(maxMatched)}. Nothing was changed.`);
           return;
         }
       }
@@ -445,7 +445,7 @@ export class DeployWindowApp {
       await this.reply(cmd, `The window \`${windowId}\` was not opened: ${status}. See the announcement.`);
     } else if (cmd.mention !== undefined) {
       // DWA-MEN-005: the final result of start goes to the channel as well ("also send to the channel").
-      const r = plain(`Window \`${windowId}\` is ${status} for ${c.env}: ${targets.join(', ')}, until ${slackDate(endsAt)}.`);
+      const r = plain(`Window \`${windowId}\` is ${status} for ${shown(c.env)}: ${shownList(targets)}, until ${slackDate(endsAt)}.`);
       try {
         await this.d.slack.post(ch.id, r.text, r.blocks, cmd.mention.threadTs, true);
       } catch (e) {
@@ -600,7 +600,7 @@ export class DeployWindowApp {
     const base = { channel: ch.id, user: cmd.userId, env: c.env, targets: c.targets, message: c.message };
     if (c.targets.length === 0 && ch.select === 'explicit') {
       this.d.log.audit('end_refused', { ...base, reason: 'targets_required' }, 'warning');
-      await this.reply(cmd, `Name at least one target: ${[...ch.targets.keys()].join(', ')}`);
+      await this.reply(cmd, `Name at least one target: ${shownList(ch.targets.keys())}`);
       return;
     }
     let state: FindResult;
@@ -623,7 +623,7 @@ export class DeployWindowApp {
     }
     if (matching.length > 1) {
       this.d.log.audit('end_ambiguous', { ...base, windows: matching.map((w) => w.id) });
-      const lines = matching.map((w) => `• \`${w.id}\` ${w.env}: ${[...w.targets.keys()].join(', ')}, by <@${w.userId}>, until ${slackDate(w.endsAt)}`);
+      const lines = matching.map((w) => `• \`${w.id}\` ${shown(w.env)}: ${shownList(w.targets.keys())}, by <@${w.userId}>, until ${slackDate(w.endsAt)}`);
       await this.reply(cmd, `Several windows match; nothing was ended. Repeat \`end\` with an environment or targets:\n${lines.join('\n')}`);
       return;
     }
@@ -636,7 +636,7 @@ export class DeployWindowApp {
     const toEnd = all.filter((o) => selected === undefined || selected.includes(o.marker.target));
     if (toEnd.length === 0) {
       this.d.log.audit('end_none', { ...base, window: w.id });
-      await this.reply(cmd, `Window \`${w.id}\` has no active silence for ${c.targets.join(', ')}. Nothing was ended.`);
+      await this.reply(cmd, `Window \`${w.id}\` has no active silence for ${shownList(c.targets)}. Nothing was ended.`);
       return;
     }
     const expired: OwnSilence[] = [];
@@ -654,10 +654,10 @@ export class DeployWindowApp {
     if (status === 'ended') this.cancelReminder(w.id);
 
     const endedTargets = [...new Set(expired.map((o) => o.marker.target))];
-    const replyLines = [`Window \`${w.id}\` ${status} by <@${cmd.userId}>${endedTargets.length > 0 ? `: ${endedTargets.join(', ')}` : ''}.`];
+    const replyLines = [`Window \`${w.id}\` ${status} by <@${cmd.userId}>${endedTargets.length > 0 ? `: ${shownList(endedTargets)}` : ''}.`];
     if (c.message !== '') replyLines.push(`> ${slackEscape(c.message)}`);
-    if (notInWindow.length > 0) replyLines.push(`Not part of this window, so not ended: ${notInWindow.join(', ')}.`);
-    for (const f of failed) replyLines.push(`• ${f.s.marker.target}: could not end \`${f.s.silence.id}\` (${f.failure})`);
+    if (notInWindow.length > 0) replyLines.push(`Not part of this window, so not ended: ${shownList(notInWindow)}.`);
+    for (const f of failed) replyLines.push(`• ${shown(f.s.marker.target)}: could not end \`${f.s.silence.id}\` (${f.failure})`);
     const r = plain(replyLines.join('\n'));
     try {
       await this.d.slack.post(ch.id, r.text, r.blocks, w.ts, cmd.mention !== undefined);
@@ -722,10 +722,10 @@ export class DeployWindowApp {
     this.d.log.audit('list', { channel: ch.id, user: cmd.userId, windows: windows.map((w) => w.id), foreign });
     const lines = windows.map((w) => {
       const targets = [...w.targets.entries()]
-        .map(([t, v]) => (v.live.length < v.expected ? `${t} (incomplete: ${String(v.live.length)} of ${String(v.expected)})` : t))
+        .map(([t, v]) => (v.live.length < v.expected ? `${shown(t)} (incomplete: ${String(v.live.length)} of ${String(v.expected)})` : shown(t)))
         .join(', ');
       const msg = w.message === '' ? '' : ` — ${slackEscape(w.message)}`;
-      return `• \`${w.id}\` ${w.env}: ${targets}; until ${slackDate(w.endsAt)}; by <@${w.userId}>${msg}`;
+      return `• \`${w.id}\` ${shown(w.env)}: ${targets}; until ${slackDate(w.endsAt)}; by <@${w.userId}>${msg}`;
     });
     if (foreign > 0) lines.push(`• ${String(foreign)} silence(s) with a foreign marker (wrong format or signature); check them in Grafana.`);
     await this.reply(cmd, lines.length === 0 ? 'No active window in this channel.' : lines.join('\n'), false);

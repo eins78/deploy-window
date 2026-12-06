@@ -17,21 +17,21 @@ type Expect =
 
 // Spec section 12. `targets` lists explicitly named targets; "all" means none named (select: all applies later).
 const CASES: [string, 'A' | 'B' | 'C', string, Expect][] = [
-  ['G01', 'B', 'start 30m', { kind: 'start', env: 'PROD', duration: 30 }],
-  ['G02', 'A', 'start 30m', { kind: 'start', env: 'INTEG', duration: 30 }],
-  ['G03', 'A', 'start 1h30m PROD -- release 2.4', { kind: 'start', env: 'PROD', duration: 90, message: 'release 2.4' }],
-  ['G04', 'A', 'start PROD 30m', { kind: 'start', env: 'PROD', duration: 30 }],
-  ['G05', 'A', 'start 30m integ api', { kind: 'start', env: 'INTEG', targets: ['api'], duration: 30 }],
-  ['G06', 'A', 'start 30m PROD api,web', { kind: 'start', env: 'PROD', targets: ['api', 'web'], duration: 30 }],
-  ['G07', 'A', 'start 30m PROD web api', { kind: 'start', env: 'PROD', targets: ['web', 'api'], duration: 30 }],
-  ['G08', 'A', 'start 30m api,api', { kind: 'start', env: 'INTEG', targets: ['api'], duration: 30 }],
-  ['G09', 'A', 'START 2H', { kind: 'start', env: 'INTEG', duration: 120 }],
-  ['G10', 'A', 'start 30m -- a -- b', { kind: 'start', env: 'INTEG', duration: 30, message: 'a -- b' }],
-  ['G11', 'A', 'start 30m — phone dash', { kind: 'start', env: 'INTEG', duration: 30, message: 'phone dash' }],
-  ['G12', 'A', 'start 30m --', { kind: 'start', env: 'INTEG', duration: 30, message: '' }],
-  ['G13', 'A', 'start 30m -- <!channel> <@U123|someone> & "q"', { kind: 'start', env: 'INTEG', duration: 30, message: '<!channel> <@U123|someone> & "q"' }],
-  ['G14', 'A', 'start 30m -- api PROD 99m', { kind: 'start', env: 'INTEG', duration: 30, message: 'api PROD 99m' }],
-  ['G15', 'A', 'start 30m -- line1\nline2', { kind: 'start', env: 'INTEG', duration: 30, message: 'line1 line2' }],
+  ['G01', 'B', 'start 30m', { kind: 'start', env: 'prod', duration: 30 }],
+  ['G02', 'A', 'start 30m', { kind: 'start', env: 'integ', duration: 30 }],
+  ['G03', 'A', 'start 1h30m PROD -- release 2.4', { kind: 'start', env: 'prod', duration: 90, message: 'release 2.4' }],
+  ['G04', 'A', 'start PROD 30m', { kind: 'start', env: 'prod', duration: 30 }],
+  ['G05', 'A', 'start 30m integ api', { kind: 'start', env: 'integ', targets: ['api'], duration: 30 }],
+  ['G06', 'A', 'start 30m PROD api,web', { kind: 'start', env: 'prod', targets: ['api', 'web'], duration: 30 }],
+  ['G07', 'A', 'start 30m PROD web api', { kind: 'start', env: 'prod', targets: ['web', 'api'], duration: 30 }],
+  ['G08', 'A', 'start 30m api,api', { kind: 'start', env: 'integ', targets: ['api'], duration: 30 }],
+  ['G09', 'A', 'START 2H', { kind: 'start', env: 'integ', duration: 120 }],
+  ['G10', 'A', 'start 30m -- a -- b', { kind: 'start', env: 'integ', duration: 30, message: 'a -- b' }],
+  ['G11', 'A', 'start 30m — phone dash', { kind: 'start', env: 'integ', duration: 30, message: 'phone dash' }],
+  ['G12', 'A', 'start 30m --', { kind: 'start', env: 'integ', duration: 30, message: '' }],
+  ['G13', 'A', 'start 30m -- <!channel> <@U123|someone> & "q"', { kind: 'start', env: 'integ', duration: 30, message: '<!channel> <@U123|someone> & "q"' }],
+  ['G14', 'A', 'start 30m -- api PROD 99m', { kind: 'start', env: 'integ', duration: 30, message: 'api PROD 99m' }],
+  ['G15', 'A', 'start 30m -- line1\nline2', { kind: 'start', env: 'integ', duration: 30, message: 'line1 line2' }],
   ['G16', 'C', 'start 30m', { error: 'env_required' }],
   ['G17', 'A', 'start', { error: 'duration_missing' }],
   ['G18', 'A', 'start PROD', { error: 'duration_missing' }],
@@ -47,9 +47,9 @@ const CASES: [string, 'A' | 'B' | 'C', string, Expect][] = [
   ['G28', 'A', 'start 30m api,,web', { error: 'empty_list_item' }],
   ['G29', 'A', `start 30m -- ${'x'.repeat(301)}`, { error: 'message_too_long' }],
   ['G30', 'A', 'start ３０m', { error: 'unknown_env_or_target' }],
-  ['G31', 'A', `start 30m -- ${'x'.repeat(300)}`, { kind: 'start', env: 'INTEG', duration: 30, message: 'x'.repeat(300) }],
+  ['G31', 'A', `start 30m -- ${'x'.repeat(300)}`, { kind: 'start', env: 'integ', duration: 30, message: 'x'.repeat(300) }],
   ['G32', 'A', 'end', { kind: 'end' }],
-  ['G33', 'A', 'end PROD api', { kind: 'end', env: 'PROD', targets: ['api'] }],
+  ['G33', 'A', 'end PROD api', { kind: 'end', env: 'prod', targets: ['api'] }],
   ['G34', 'A', 'end -- deploy done', { kind: 'end', message: 'deploy done' }],
   ['G35', 'A', 'end 30m', { error: 'unexpected_duration' }],
   ['G36', 'C', 'end', { kind: 'end' }],
@@ -125,7 +125,7 @@ void describe('caps (T-CMD-4)', () => {
   void it('env_max_duration is lower than the global cap', () => {
     const c = fixtureConfig().channels.get(CH_A);
     assert.ok(c);
-    c.envMaxDuration.PROD = 60;
+    c.envMaxDuration.prod = 60;
     assert.ok(parseCommand('start 1h PROD', c, limits).ok);
     assert.ok(parseCommand('start 2h INTEG', c, limits).ok);
     const r = parseCommand('start 61m PROD', c, limits);

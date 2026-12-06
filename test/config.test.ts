@@ -83,7 +83,7 @@ void describe('every error is reported (T-CFG-3)', () => {
   void it('collects several errors in one run', () => {
     const d = base();
     d.grafana.url = 'http://127.0.0.1:3000/';
-    chA(d).environments = ['INTEG', 'PROD', '30m'];
+    chA(d).environments = ['integ', 'prod', '30m'];
     d.limits.max_duration = '1m';
     const errs = errorsOf(d);
     assert.ok(errs.length >= 3, errs.join('\n'));
@@ -101,29 +101,32 @@ void describe('rejections (T-CFG-6)', () => {
     ['target equal to env', (d) => { chA(d).targets.prod = chA(d).targets.api; }, /equals an environment/],
     ['env case-only duplicate', (d) => { chA(d).environments.push('prod'); }, /listed twice/],
     ['no target', (d) => { chA(d).targets = {}; }, /at least one target/],
-    ['missing env mute', (d) => { delete chA(d).targets.web.PROD; }, /no mute definition for environment PROD/],
-    ['extra env mute', (d) => { chA(d).targets.web.STAGE = chA(d).targets.web.PROD; }, /not in environments/],
+    ['missing env mute', (d) => { delete chA(d).targets.web.prod; }, /no mute definition for environment prod/],
+    ['extra env mute', (d) => { chA(d).targets.web.stage = chA(d).targets.web.prod; }, /not in environments/],
     ['unknown version', (d) => { d.version = 2; }, /unknown version/],
-    ['empty matchers', (d) => { chA(d).targets.web.PROD = [{ matchers: [] }]; }, /empty matchers/],
+    ['empty matchers', (d) => { chA(d).targets.web.prod = [{ matchers: [] }]; }, /empty matchers/],
     ['trailing slash in url', (d) => { d.grafana.url = 'http://127.0.0.1:3000/'; }, /slash/],
     ['max below min', (d) => { d.limits.max_duration = '3m'; }, /below min_duration/],
     ['channel max below min', (d) => { chA(d).max_duration = '1m'; }, /below min_duration/],
     ['unknown env_max_duration key', (d) => { chA(d).env_max_duration = { stage: '1h' }; }, /not an environment/],
     ['env_max_duration key with an uppercase letter', (d) => { chA(d).env_max_duration = { PROD: '1h' }; }, /env_max_duration\.PROD: .*lowercase.*"prod"/],
-    ['regex without allow_regex', (d) => { chA(d).targets.web.PROD = [{ matchers: [{ name: 'a', value: 'x' }, { name: 'b', value: 'web-.+', is_regex: true }] }]; }, /allow_regex/],
-    ['regex .*', (d) => { chA(d).targets.web.PROD = [{ allow_regex: true, matchers: [{ name: 'a', value: 'x' }, { name: 'b', value: '.*', is_regex: true }] }]; }, /matches everything/],
-    ['regex matching the empty string', (d) => { chA(d).targets.web.PROD = [{ allow_regex: true, matchers: [{ name: 'a', value: 'x' }, { name: 'b', value: 'a?', is_regex: true }] }]; }, /empty string/],
-    ['only a regex matcher', (d) => { chA(d).targets.web.PROD = [{ allow_regex: true, matchers: [{ name: 'b', value: 'web-.+', is_regex: true }] }]; }, /equality matcher/],
-    ['empty matcher value', (d) => { chA(d).targets.web.PROD = [{ matchers: [{ name: 'a', value: '  ' }] }]; }, /empty or white-space/],
+    ['environment with an uppercase letter', (d) => { chA(d).environments.push('Stage'); }, /environments\[2\]: .*lowercase.*"stage"/],
+    ['default_environment with an uppercase letter', (d) => { chA(d).default_environment = 'Integ'; }, /default_environment: .*lowercase.*"integ"/],
+    ['mute definition key with an uppercase letter', (d) => { chA(d).targets.web.Prod = chA(d).targets.web.prod; delete chA(d).targets.web.prod; }, /targets\.web\.Prod: .*lowercase.*"prod"/],
+    ['target key with an uppercase letter', (d) => { chA(d).targets.Billing = chA(d).targets.api; }, /targets\.Billing: .*lowercase.*"billing"/],
+    ['regex without allow_regex', (d) => { chA(d).targets.web.prod = [{ matchers: [{ name: 'a', value: 'x' }, { name: 'b', value: 'web-.+', is_regex: true }] }]; }, /allow_regex/],
+    ['regex .*', (d) => { chA(d).targets.web.prod = [{ allow_regex: true, matchers: [{ name: 'a', value: 'x' }, { name: 'b', value: '.*', is_regex: true }] }]; }, /matches everything/],
+    ['regex matching the empty string', (d) => { chA(d).targets.web.prod = [{ allow_regex: true, matchers: [{ name: 'a', value: 'x' }, { name: 'b', value: 'a?', is_regex: true }] }]; }, /empty string/],
+    ['only a regex matcher', (d) => { chA(d).targets.web.prod = [{ allow_regex: true, matchers: [{ name: 'b', value: 'web-.+', is_regex: true }] }]; }, /equality matcher/],
+    ['empty matcher value', (d) => { chA(d).targets.web.prod = [{ matchers: [{ name: 'a', value: '  ' }] }]; }, /empty or white-space/],
     ['on_partial other', (d) => { chA(d).on_partial = 'ignore'; }, /on_partial/],
     ['empty channel auth block (T-AUTH-6)', (d) => { chA(d).auth = {}; }, /no allowed user/],
     ['no allow list anywhere (T-AUTH-6)', (d) => { d.auth = {}; }, /no allowed user/],
-    ['default_environment not listed', (d) => { chA(d).default_environment = 'STAGE'; }, /not in environments/],
+    ['default_environment not listed', (d) => { chA(d).default_environment = 'stage'; }, /not in environments/],
     ['unknown key (typo)', (d) => { chA(d).enviroments = ['X']; }, /nrecognized key/],
     ['instance outside [a-z0-9]{1,16}', (d) => { d.limits.instance = 'Bad-Name'; }, /a-z0-9/],
     ['plain http for a remote Grafana', (d) => { d.grafana.url = 'http://grafana.example.org'; }, /loopback/],
-    ['100 entries in one mute definition', (d) => { chA(d).targets.web.PROD = manyEntries(100); }, /web\.PROD: at most 99 entries/],
-    ['two mute definitions for one env', (d) => { chA(d).targets.web.prod = chA(d).targets.web.PROD; }, /second mute definition/],
+    ['100 entries in one mute definition', (d) => { chA(d).targets.web.prod = manyEntries(100); }, /web\.prod: at most 99 entries/],
     ['unknown alertmanager type', (d) => { d.grafana.url = 'ftp://x'; }, /http/],
   ];
   for (const [name, mutate, pattern] of rows) void it(name, () => { rejects(mutate, pattern); });
@@ -146,35 +149,34 @@ void describe('rejections (T-CFG-6)', () => {
   });
   void it('99 entries in one mute definition are valid, and the marker of each still parses (DWA-CFG-006)', () => {
     const d = base();
-    chA(d).targets.web.PROD = manyEntries(99);
+    chA(d).targets.web.prod = manyEntries(99);
     const c = validateConfig(d);
-    const entries = c.channels.get(CH_A)?.targets.get('web')?.get('PROD')?.length ?? 0;
+    const entries = c.channels.get(CH_A)?.targets.get('web')?.get('prod')?.length ?? 0;
     assert.equal(entries, 99);
     const comment = formatMarker(
-      { instance: 'dwa', windowId: 'abcd2345', channelId: CH_A, env: 'PROD', target: 'web', entries, userId: 'U0EXAMPLE01', ts: '1768471200.000001' },
+      { instance: 'dwa', windowId: 'abcd2345', channelId: CH_A, env: 'prod', target: 'web', entries, userId: 'U0EXAMPLE01', ts: '1768471200.000001' },
       '',
     );
     assert.equal(parseMarker(comment, 'dwa').kind, 'own');
   });
   void it('a regex entry with allow_regex and an equality matcher is valid', () => {
     const d = base();
-    chA(d).targets.web.PROD = [{ allow_regex: true, matchers: [{ name: 'env', value: 'prod' }, { name: 'host', value: 'web-[0-9]+', is_regex: true }] }];
+    chA(d).targets.web.prod = [{ allow_regex: true, matchers: [{ name: 'env', value: 'prod' }, { name: 'host', value: 'web-[0-9]+', is_regex: true }] }];
     assert.deepEqual(errorsOf(d), []);
   });
-  void it('env and target names match case-insensitively and keep the canonical spelling', () => {
-    const d = base();
-    chA(d).targets.api = { integ: chA(d).targets.api.INTEG, Prod: chA(d).targets.api.PROD };
-    const c = validateConfig(d);
-    assert.deepEqual([...(c.channels.get(CH_A)?.targets.get('api')?.keys() ?? [])], ['INTEG', 'PROD']);
+  void it('env and target names are lowercase in the loaded configuration', () => {
+    const c = validateConfig(base());
+    assert.deepEqual(c.channels.get(CH_A)?.environments, ['integ', 'prod']);
+    assert.deepEqual([...(c.channels.get(CH_A)?.targets.get('api')?.keys() ?? [])], ['integ', 'prod']);
   });
 });
 
 void describe('marker budget (T-CFG-11)', () => {
   const longNames = (d: Doc, signed: boolean) => {
-    chA(d).environments = ['E'.repeat(32), 'PROD'];
+    chA(d).environments = ['e'.repeat(32), 'prod'];
     chA(d).default_environment = undefined;
     const t = 't'.repeat(63);
-    chA(d).targets = { [t]: { ['E'.repeat(32)]: [{ matchers: [{ name: 'a', value: 'b' }] }], PROD: [{ matchers: [{ name: 'a', value: 'c' }] }] } };
+    chA(d).targets = { [t]: { ['e'.repeat(32)]: [{ matchers: [{ name: 'a', value: 'b' }] }], prod: [{ matchers: [{ name: 'a', value: 'c' }] }] } };
     if (signed) d.marker_key_env = 'DWA_MARKER_KEY';
   };
   void it('the default 300 fits with the longest names, without signing', () => {

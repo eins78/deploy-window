@@ -27,28 +27,28 @@ auth: {allow_users: [${USER}, ${USER2}]}
 channels:
   ${CH_A}:
     label: "#deploys-example"
-    environments: [INTEG, PROD]
-    default_environment: INTEG
+    environments: [integ, prod]
+    default_environment: integ
     targets:
       api:
-        INTEG: [{matchers: [{name: target_id, value: example-integ-api}]}]
-        PROD:
+        integ: [{matchers: [{name: target_id, value: example-integ-api}]}]
+        prod:
           - matchers: [{name: target_id, value: example-prod-api}]
           - matchers: [{name: target_id, value: example-prod-api-worker}]
       web:
-        INTEG: [{matchers: [{name: target_id, value: example-integ-web}]}]
-        PROD: [{matchers: [{name: target_id, value: example-prod-web}]}]
+        integ: [{matchers: [{name: target_id, value: example-integ-web}]}]
+        prod: [{matchers: [{name: target_id, value: example-prod-web}]}]
   ${CH_B}:
-    environments: [PROD]
+    environments: [prod]
     max_duration: 2h
     targets:
-      app: {PROD: [{matchers: [{name: target_id, value: example-app}]}]}
+      app: {prod: [{matchers: [{name: target_id, value: example-app}]}]}
   ${CH_C}:
-    environments: [INTEG, PROD]
+    environments: [integ, prod]
     targets:
       api:
-        INTEG: [{matchers: [{name: target_id, value: example-c-integ}]}]
-        PROD: [{matchers: [{name: target_id, value: example-c-prod}]}]
+        integ: [{matchers: [{name: target_id, value: example-c-integ}]}]
+        prod: [{matchers: [{name: target_id, value: example-c-prod}]}]
 `;
 
 export function fixtureConfig(yaml = FIXTURE_YAML): Config {
