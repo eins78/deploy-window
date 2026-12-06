@@ -15,7 +15,7 @@ export interface LoggerOptions {
   write?: (line: string) => void;
   auditFile?: string;
   appendFile?: (path: string, line: string) => void;
-  /** Values to remove from every line: the configured secrets (DWA-DEP-004). */
+  /** Values to remove from every string of every line: the configured secrets (DWA-DEP-004). */
   secrets?: () => string[];
   now?: () => Date;
 }
@@ -25,7 +25,7 @@ export function redact(text: string, secrets: string[]): string {
   for (const s of secrets) {
     if (s.length >= 4) out = out.split(s).join('REDACTED');
   }
-  out = out.replace(/(Bearer\s+)[^\s"']+/gi, '$1REDACTED');
+  out = out.replace(/(Bearer\s+)\S+/gi, '$1REDACTED');
   return redactTokenShapes(out);
 }
 
@@ -35,11 +35,14 @@ export function createLogger(opts: LoggerOptions = {}): Logger {
   const now = opts.now ?? (() => new Date());
   const secrets = opts.secrets ?? (() => []);
 
+  // Redaction runs on each string value before it is serialised: on the finished line, a quote or a backslash in
+  // a value (its JSON escape) would be taken for part of the text and could break the line or hide a secret.
   const line = (level: Level, event: string, fields: Record<string, unknown>): string => {
-    const raw = JSON.stringify({ time: now().toISOString(), level, event, ...fields }, (_k, v: unknown) =>
-      v instanceof Error ? { name: v.name, message: v.message } : v,
-    );
-    return redact(raw, secrets());
+    const hidden = secrets();
+    return JSON.stringify({ time: now().toISOString(), level, event, ...fields }, (_k, v: unknown) => {
+      if (v instanceof Error) return { name: v.name, message: v.message };
+      return typeof v === 'string' ? redact(v, hidden) : v;
+    });
   };
 
   return {

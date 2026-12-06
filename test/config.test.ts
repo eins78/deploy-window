@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { load, dump } from 'js-yaml';
 import { ConfigInvalid, configPath, DEFAULT_CONFIG_PATH, parseConfigText, validateConfig } from '../src/config.js';
-import { MAX_COMMENT, formatMarker, markerOverhead } from '../src/marker.js';
+import { MAX_COMMENT, formatMarker, markerOverhead, parseMarker } from '../src/marker.js';
 import { CH_A, FIXTURE_YAML } from './helpers.js';
 
 type Doc = Record<string, any>;
@@ -27,6 +27,7 @@ function rejects(mutate: (d: Doc) => void, pattern: RegExp): void {
 }
 
 const chA = (d: Doc): Doc => d.channels[CH_A] as Doc;
+const manyEntries = (n: number): Doc[] => Array.from({ length: n }, (_v, i) => ({ matchers: [{ name: 'target_id', value: `example-web-${String(i)}` }] }));
 
 void describe('loading (T-CFG-1, T-CFG-5)', () => {
   void it('the fixture is valid', () => {
@@ -121,6 +122,7 @@ void describe('rejections (T-CFG-6)', () => {
     ['unknown key (typo)', (d) => { chA(d).enviroments = ['X']; }, /nrecognized key/],
     ['instance outside [a-z0-9]{1,16}', (d) => { d.limits.instance = 'Bad-Name'; }, /a-z0-9/],
     ['plain http for a remote Grafana', (d) => { d.grafana.url = 'http://grafana.example.org'; }, /loopback/],
+    ['100 entries in one mute definition', (d) => { chA(d).targets.web.PROD = manyEntries(100); }, /web\.PROD: at most 99 entries/],
     ['two mute definitions for one env', (d) => { chA(d).targets.web.prod = chA(d).targets.web.PROD; }, /second mute definition/],
     ['unknown alertmanager type', (d) => { d.grafana.url = 'ftp://x'; }, /http/],
   ];
@@ -141,6 +143,18 @@ void describe('rejections (T-CFG-6)', () => {
       d.grafana.url = url;
       assert.deepEqual(errorsOf(d), [], url);
     }
+  });
+  void it('99 entries in one mute definition are valid, and the marker of each still parses (DWA-CFG-006)', () => {
+    const d = base();
+    chA(d).targets.web.PROD = manyEntries(99);
+    const c = validateConfig(d);
+    const entries = c.channels.get(CH_A)?.targets.get('web')?.get('PROD')?.length ?? 0;
+    assert.equal(entries, 99);
+    const comment = formatMarker(
+      { instance: 'dwa', windowId: 'abcd2345', channelId: CH_A, env: 'PROD', target: 'web', entries, userId: 'U0EXAMPLE01', ts: '1768471200.000001' },
+      '',
+    );
+    assert.equal(parseMarker(comment, 'dwa').kind, 'own');
   });
   void it('a regex entry with allow_regex and an equality matcher is valid', () => {
     const d = base();

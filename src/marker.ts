@@ -30,6 +30,8 @@ export const SIGNATURE_OVERHEAD = ' sig='.length + 64;
 const MAX_SLACK_ID = 16;
 const MAX_TS = 20;
 const MAX_ENTRIES_DIGITS = 2;
+/** The most entries one target has for one env: `n` in the marker has two digits. */
+export const MAX_ENTRIES = 10 ** MAX_ENTRIES_DIGITS - 1;
 
 function header(f: MarkerFields): string {
   return (
@@ -63,7 +65,7 @@ export function markerOverhead(opts: {
     channelId: 'C'.repeat(Math.max(opts.longestChannelId, MAX_SLACK_ID)),
     env: 'E'.repeat(opts.longestEnv),
     target: 't'.repeat(opts.longestTarget),
-    entries: 10 ** MAX_ENTRIES_DIGITS - 1,
+    entries: MAX_ENTRIES,
     userId: 'U'.repeat(MAX_SLACK_ID),
     ts: '1'.repeat(MAX_TS),
   });

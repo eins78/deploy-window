@@ -197,7 +197,7 @@ export class DeployWindowApp {
   }
 
   private async find(config: Config): Promise<FindResult> {
-    return classify(await this.d.grafana.listSilences(), config.limits.instance, this.d.markerKey);
+    return classify(await this.d.grafana.listSilences(), config.limits.instance, this.d.markerKey, config.limits);
   }
 
   private grafanaDown(cmd: SlashCommand, e: unknown): Promise<void> {
@@ -413,14 +413,17 @@ export class DeployWindowApp {
       }
     }
 
-    // DWA-LIM-005: after creation, the lexically lower window id wins a race on the same pair.
+    // DWA-LIM-005: after creation, the lexically lower window id wins a race on the same pair. Either side acts:
+    // the loser withdraws itself, and the winner withdraws a higher window that finished its own check first.
     if (status === 'active' || status === 'partial') {
-      const lost = await this.lostRace(config, ch.id, c.env, targets, windowId);
-      if (lost !== undefined) {
+      const race = await this.raceRivals(config, ch.id, c.env, targets, windowId);
+      if (race.winner !== undefined) {
         const rb = await this.rollback(config, windowId);
         lines = rb.lines;
         status = rb.stillActive ? 'failed, silences still active' : 'failed';
-        note = `Window \`${lost.id}\` by <@${lost.userId}> started for the same targets at the same time and wins; this one was withdrawn.`;
+        note = `Window \`${race.winner.id}\` by <@${race.winner.userId}> started for the same targets at the same time and wins; this one was withdrawn.`;
+      } else if (race.beaten.length > 0) {
+        note = await this.withdrawBeaten(config, ch.id, windowId, cmd.userId, race.beaten);
       }
     }
 
@@ -501,26 +504,64 @@ export class DeployWindowApp {
     }
   }
 
-  private async lostRace(
+  /** The windows of the same channel, env and a common target: the lowest id wins (DWA-LIM-005). */
+  private async raceRivals(
     config: Config,
     channelId: string,
     env: string,
     targets: string[],
     windowId: string,
-  ): Promise<WindowView | undefined> {
+  ): Promise<{ winner: WindowView | undefined; beaten: WindowView[] }> {
     let state: FindResult;
     try {
       state = await this.find(config);
     } catch (e) {
       this.d.log.log('warning', 'race_check_failed', { window: windowId, error: e });
-      return undefined;
+      return { winner: undefined, beaten: [] };
     }
     const rivals = [...windowsOf(state.own).values()]
       .filter((w) => w.id !== windowId && w.channelId === channelId && w.env === env)
       .filter((w) => targets.some((t) => w.targets.has(t)))
       .sort((a, b) => (a.id < b.id ? -1 : 1));
     const first = rivals[0];
-    return first !== undefined && first.id < windowId ? first : undefined;
+    if (first !== undefined && first.id < windowId) return { winner: first, beaten: [] };
+    return { winner: undefined, beaten: rivals };
+  }
+
+  /** The winner of a race expires every silence of the higher windows, by window id, and says so in their thread. */
+  private async withdrawBeaten(
+    config: Config,
+    channelId: string,
+    windowId: string,
+    userId: string,
+    beaten: WindowView[],
+  ): Promise<string> {
+    const notes: string[] = [];
+    for (const r of beaten) {
+      let stillActive: boolean;
+      try {
+        stillActive = (await this.expireWindow(config, r.id)).failed.length > 0;
+      } catch (e) {
+        this.d.log.log('error', 'race_withdraw_failed', { window: windowId, rival: r.id, error: e });
+        stillActive = true;
+      }
+      this.d.log.audit('race_withdrew', { channel: channelId, window: windowId, withdrawn: r.id, still_active: stillActive }, 'warning');
+      const text = stillActive
+        ? `Window \`${r.id}\` started for the same targets at the same time, but window \`${windowId}\` by <@${userId}> wins. Some of its silences could not be ended: check them in Grafana.`
+        : `Window \`${r.id}\` was withdrawn: window \`${windowId}\` by <@${userId}> started for the same targets at the same time and wins.`;
+      const post = plain(text);
+      try {
+        await this.d.slack.post(channelId, post.text, post.blocks, r.ts);
+      } catch (e) {
+        this.d.log.log('warning', 'race_notice_failed', { channel: channelId, rival: r.id, error: e });
+      }
+      notes.push(
+        stillActive
+          ? `Window \`${r.id}\` by <@${r.userId}> started for the same targets at the same time and loses, but could not be fully ended: check Grafana.`
+          : `Window \`${r.id}\` by <@${r.userId}> started for the same targets at the same time and was withdrawn; this one wins.`,
+      );
+    }
+    return notes.join('\n');
   }
 
   // ---- reminder (DWA-LIM-008): best effort, in process only ----
@@ -630,7 +671,7 @@ export class DeployWindowApp {
       }
     }
 
-    await this.publish(ch.id, w.ts, {
+    const ended: Announcement = {
       command: config.slack.command,
       status,
       windowId: w.id,
@@ -647,7 +688,13 @@ export class DeployWindowApp {
           .filter((o) => !failed.some((f) => f.s === o))
           .map((o): SilenceLine => ({ target: o.marker.target, state: 'created', id: o.silence.id })),
       ],
-    });
+    };
+    if (w.ts === undefined) {
+      // DWA-ST-004: the silences of this window name more than one announcement, so none is edited.
+      this.d.log.log('warning', 'announcement_unverified', { channel: ch.id, window: w.id });
+    } else {
+      await this.publish(ch.id, w.ts, ended);
+    }
 
     this.d.log.audit('end', {
       ...base,

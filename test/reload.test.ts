@@ -53,4 +53,17 @@ void describe('log lines (T-OPS-3, T-DEP-4, T-AUD-4)', () => {
     assert.equal(file.length, 1);
     assert.equal(file[0], lines[1]);
   });
+
+  void it('redaction works on the values: a quote or backslash keeps the line valid JSON (T-AUD-1, T-DEP-4)', () => {
+    const lines: string[] = [];
+    const log = createLogger({ write: (l) => lines.push(l), secrets: () => ['sec"ret\\key'] });
+    log.audit('start', { message: 'rollout Bearer x" done', other: 'Bearer y\\ then sec"ret\\key' });
+    log.log('error', 'grafana_unavailable', { error: new Error('Bearer z" and sec"ret\\key') });
+    assert.equal(lines.length, 2);
+    const [a, b] = lines.map((l) => JSON.parse(l) as Record<string, any>);
+    assert.equal(a?.message, 'rollout Bearer REDACTED done');
+    assert.equal(a?.other, 'Bearer REDACTED then REDACTED');
+    assert.equal(b?.error.message, 'Bearer REDACTED and REDACTED');
+    assert.equal(a?.audit, true);
+  });
 });

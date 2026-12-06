@@ -140,6 +140,8 @@ async function run(): Promise<void> {
     auditFile: config.auditFile,
     secrets: () => secretNames.map((n) => process.env[n] ?? '').filter((v) => v !== ''),
   });
+  // DWA-ST-006: without a key, any Grafana user who can write silences can write a marker.
+  if (config.markerKeyEnv === undefined) log.log('warning', 'marker_key_unset', { detail: 'markers are not signed; set marker_key_env' });
 
   // Bounded retries and a timeout, so a Slack outage cannot hold a channel lock for long.
   const web = new WebClient(botToken, {

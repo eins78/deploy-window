@@ -319,6 +319,40 @@ void describe('two instances (T-LIM-5, T-DEP-6)', () => {
   });
 });
 
+void describe('two instances, mirrored (T-LIM-5)', () => {
+  void it('the lower window id expires a higher one that passed its own check first', async () => {
+    const h = makeHarness();
+    // The other instance created window "zzzzzzzz" for the same pair and finished its check before our silences
+    // existed, so it never withdraws itself: only we can.
+    let injected = false;
+    h.grafana.onCreate = () => {
+      if (!injected) {
+        injected = true;
+        h.grafana.silences.push({
+          id: 'other1',
+          state: 'active',
+          comment: `dwa:v1 w=zzzzzzzz ch=${CH_A} env=INTEG t=api n=1 u=${USER2} ts=1768471200.999999`,
+          createdBy: 'x',
+          startsAt: new Date(T0).toISOString(),
+          endsAt: new Date(T0 + 1_800_000).toISOString(),
+          matchers: [{ name: 'target_id', value: 'example-integ-api', isRegex: false }],
+        });
+      }
+      return 'ok';
+    };
+    h.idQueue.push('aaaaaaaa');
+    await h.run('start 30m INTEG api');
+    assert.deepEqual(h.grafana.active().map((s) => s.id), ['sil0001']); // ours; the other one was expired
+    assert.match(h.slack.lastUpdate(), /\*active\*/);
+    assert.match(h.slack.lastUpdate(), /`zzzzzzzz`.*withdrawn/);
+    const notice = h.slack.posts.find((p) => p.threadTs === '1768471200.999999');
+    assert.match(notice?.text ?? '', /`zzzzzzzz`.*withdrawn.*`aaaaaaaa`/);
+    assert.equal(audits(h.lines, 'race_withdrew')[0]?.withdrawn, 'zzzzzzzz');
+    await h.run('end'); // one window left, so a bare end works
+    assert.equal(h.grafana.active().length, 0);
+  });
+});
+
 void describe('end', () => {
   void it('ends the one active window and replies in its thread (T-END-1, T-ANN-2)', async () => {
     const h = makeHarness();
@@ -332,6 +366,32 @@ void describe('end', () => {
     assert.match(reply?.text ?? '', /deploy done/);
     assert.match(h.slack.lastUpdate(), /\*ended\*/);
     assert.equal(audits(h.lines, 'end')[0]?.user, USER2);
+  });
+
+  void it('silences of one window that name different announcements: end edits none of them (T-ST-6)', async () => {
+    const h = makeHarness();
+    await h.run('start 30m INTEG api'); // announcement 1
+    await h.run('start 30m PROD'); // announcement 2
+    const [integ] = h.grafana.silences;
+    const prodId = markerOf(h.grafana.silences[1]?.comment ?? '')?.windowId;
+    assert.ok(integ && prodId);
+    const other = markerOf(integ.comment)?.ts ?? '';
+    // One more silence of the PROD window id, listed first, whose marker names announcement 1.
+    h.grafana.silences.unshift({
+      ...integ,
+      id: 'extra0001',
+      comment: `dwa:v1 w=${prodId} ch=${CH_A} env=PROD t=api n=2 u=${USER} ts=${other}`,
+    });
+    const updates = h.slack.updates.length;
+    await h.run('list');
+    assert.match(h.slack.lastEphemeral(), /`\w{8}` PROD:/); // still a window
+    await h.run('start 30m PROD', CH_A, USER2);
+    assert.match(h.slack.lastEphemeral(), /already active/); // still counts for the conflict check
+    await h.run('end PROD');
+    assert.deepEqual(h.grafana.active().map((s) => s.id), [integ.id]); // PROD ended, INTEG untouched
+    assert.equal(h.slack.updates.length, updates); // no announcement was edited
+    assert.equal(h.slack.posts.at(-1)?.threadTs, undefined); // and no thread was joined
+    assert.match(h.slack.posts.at(-1)?.text ?? '', /ended/);
   });
 
   void it('no active window (T-END-2)', async () => {
@@ -442,6 +502,57 @@ void describe('channels and state', () => {
     await h.run('list');
     assert.match(h.slack.lastEphemeral(), /foreign marker/);
     assert.equal(parseMarker(h.grafana.creates[0]?.comment ?? '', 'dwa', Buffer.from('secret-key')).kind, 'own');
+  });
+
+  void it('signed markers: a silence that ends later than any window can is foreign (T-ST-6)', async () => {
+    const h = makeHarness({ markerKey: Buffer.from('secret-key') });
+    await h.run('start 4h INTEG api'); // the longest window the configuration allows
+    assert.match(h.slack.lastUpdate(), /\*active\*/);
+    await h.run('list');
+    assert.match(h.slack.lastEphemeral(), /`\w{8}` INTEG: api;/);
+    const comment = h.grafana.silences[0]?.comment ?? '';
+    await h.run('end');
+    // The same signed header on a silence of another origin that runs for 60 days, found 3 days later.
+    h.grafana.silences.push({
+      id: 'copy0001',
+      state: 'active',
+      comment,
+      createdBy: 'someone',
+      startsAt: new Date(T0).toISOString(),
+      endsAt: new Date(T0 + 60 * 86_400_000).toISOString(),
+      matchers: [{ name: 'target_id', value: 'example-unrelated', isRegex: false }],
+    });
+    h.clock.t += 3 * 86_400_000;
+    const updates = h.slack.updates.length;
+    await h.run('list', CH_A, USER2);
+    assert.match(h.slack.lastEphemeral(), /1 silence\(s\) with a foreign marker/);
+    await h.run('end', CH_A, USER2);
+    assert.match(h.slack.lastEphemeral(), /No active window/);
+    assert.deepEqual(h.grafana.active().map((s) => s.id), ['copy0001']);
+    assert.equal(h.slack.updates.length, updates);
+    await h.run('start 30m INTEG api', CH_A, USER2); // not refused as a conflict
+    assert.match(h.slack.lastUpdate(), /\*active\*/);
+  });
+
+  void it('the message read back from a silence is normalised and cut like a typed one (T-MSG-4)', async () => {
+    const h = makeHarness();
+    await h.run('start 30m INTEG api -- release 2.4');
+    const s = h.grafana.silences[0];
+    assert.ok(s);
+    const head = s.comment.slice(0, s.comment.indexOf(' | '));
+    const stored = `line one\n*Deploy window* \`zzzzzzzz\` · *ended*\u202E\u200Bline\u2028two ${'x'.repeat(800)}`;
+    s.comment = `${head} | ${stored}`;
+    await h.run('list');
+    const listed = h.slack.lastEphemeral();
+    assert.equal(listed.split('\n').length, 1); // one line for the one window
+    assert.doesNotMatch(listed, /[\u202E\u200B\u2028]/u);
+    assert.match(listed, /line one \*Deploy window\*/);
+    assert.ok(Array.from(listed.split(' — ')[1] ?? '').length <= 300); // limits.max_message_length
+    await h.run('end');
+    const edit = h.slack.lastUpdate();
+    assert.doesNotMatch(edit, /[\u202E\u200B\u2028]/u);
+    assert.equal(edit.split('\n').filter((l) => l.startsWith('> ')).length, 1);
+    assert.equal(edit.split('\n').filter((l) => /^\*Deploy window\*/.test(l)).length, 1);
   });
 
   void it('start and end of one channel serialize; other channels run in parallel (T-GEN-4)', async () => {
