@@ -185,7 +185,10 @@ These checks of the specification's test plan are **not** automated here:
   custom roles, so a token restricted to the three silence actions cannot be made there;
 - T-DEP-1 as a `systemd-analyze security` score, T-DEP-2 (egress only), T-OPS-1 and T-OPS-2 (self-check
   and watchdog on a running service) and T-OPS-5 (the example alert rule evaluated on a Grafana);
-- the adapter to the real Slack Web API (`WebSlackOut`) is exercised only through its interface.
+- the adapter to the real Slack Web API (`WebSlackOut`) is exercised only through its interface;
+- the HTTP API is tested through its handler and over real loopback sockets, but the start-up wiring in
+  `src/main.ts` (token loading, listening, shutdown) is checked only by reading the source and by hand, and
+  no run behind a real reverse proxy is automated.
 
 ## Licence
 

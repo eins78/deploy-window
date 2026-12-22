@@ -1,4 +1,4 @@
-// covers: DWA-ST-001, DWA-ST-006, DWA-CFG-010 (T-ST-1, T-ST-6)
+// covers: DWA-ST-001, DWA-ST-006, DWA-CFG-010, DWA-API-007, DWA-CFG-013 (T-ST-1, T-ST-6, T-API-8)
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { formatMarker, newWindowId, parseMarker, parseMarkerKey } from '../src/marker.js';

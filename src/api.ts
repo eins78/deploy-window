@@ -231,14 +231,13 @@ export async function handleApi(d: ApiDeps, req: ApiRequest): Promise<ApiRespons
 }
 
 async function dispatch(d: ApiDeps, req: ApiRequest, ctx: Context): Promise<ApiResponse> {
-  // DWA-API-010: checked before the token, so a flood of guesses is cut off.
-  const blocked = d.failures.blockedFor();
-  if (blocked !== undefined) return failure('too_many_requests', {}, { 'Retry-After': String(blocked) });
-
   const config = d.config();
   const auth = authenticate(req.headers.authorization, d.tokens);
   const caller = auth.ok ? config.http.callers.get(auth.caller) : undefined;
   if (!auth.ok || caller === undefined) {
+    // DWA-API-010: a valid token always passes; only a request that fails authentication is limited.
+    const blocked = d.failures.blockedFor();
+    if (blocked !== undefined) return failure('too_many_requests', {}, { 'Retry-After': String(blocked) });
     d.failures.record();
     // A caller that a reload removed still has its token in memory: it is refused like an unknown token.
     d.log.audit('api_unauthorized', { reason: auth.ok ? 'unknown' : auth.reason }, 'warning');
@@ -446,6 +445,15 @@ export async function startApiServer(config: Config, d: ApiDeps): Promise<ApiSer
     });
   });
   server.on('error', (e) => { d.log.log('error', 'api_server_error', { error: e }); });
+  // A request that Node itself refuses (bad request line, header timeout) also gets the JSON answer (DWA-API-003).
+  server.on('clientError', (_e, socket) => {
+    if (!socket.writable) {
+      socket.destroy();
+      return;
+    }
+    const r = failure('bad_request', { detail: 'the request could not be read' });
+    socket.end(`HTTP/1.1 400 Bad Request\r\nContent-Type: application/json; charset=utf-8\r\nConnection: close\r\nContent-Length: ${String(Buffer.byteLength(r.body))}\r\n\r\n${r.body}`);
+  });
   return {
     address() {
       const a = server.address();

@@ -169,7 +169,7 @@ void describe('tokens (T-API-5; DWA-API-004)', () => {
     refuse(unset, /T_CI_API is not set/);
     refuse({ ...TOKENS, T_CI_API: '' }, /T_CI_API is not set/);
     refuse({ ...TOKENS, T_CI_API: 'short' }, /T_CI_API must hold at least 32 characters/);
-    refuse({ ...TOKENS, T_CI_API: `${'a'.repeat(31)} ` }, /T_CI_API must hold at least 32/);
+    refuse({ ...TOKENS, T_CI_API: `${'a'.repeat(40)} ` }, /T_CI_API must hold at least 32 characters of/);
     refuse({ ...TOKENS, T_CI_ALL: TOKENS.T_CI_API }, /T_CI_ALL holds the same token as caller ci-api/);
   });
   void it('reports every problem at once and never prints a token value', () => {
@@ -638,20 +638,22 @@ void describe('limits of the API (T-API-11; DWA-API-010)', () => {
     a.h.clock.t += 3_600_001;
     assert.equal((await a.start(GOOD)).status, 201);
   });
-  void it('more than 20 failed authentications in 60 seconds: every request is 429, also with a correct token', async () => {
+  void it('more than 20 failed authentications in 60 seconds: failing requests are 429, a correct token still works', async () => {
     const a = makeApi();
     for (let i = 0; i < 20; i++) assert.equal((await a.start(GOOD, 'wrong-token-0123456789abcdefghijklmnopqrstuv')).status, 401);
     assert.equal((await a.start(GOOD)).status, 201, 'the 20th failure does not block yet');
     assert.equal((await a.start(GOOD, 'wrong-token-0123456789abcdefghijklmnopqrstuv')).status, 401);
-    const blocked = await a.start(GOOD);
+    const blocked = await a.start(GOOD, 'wrong-token-0123456789abcdefghijklmnopqrstuv');
     assert.deepEqual([blocked.status, blocked.json.error], [429, 'too_many_requests']);
     assert.equal(blocked.headers['Retry-After'], '60');
     assert.equal((await a.call('GET', '/x', { token: null })).status, 429);
     assert.equal(audits(a.h.lines, 'api_unauthorized').length, 21, 'a blocked request writes no audit line');
-    a.h.clock.t += 59_000;
-    assert.equal((await a.end('aaaaaaaa')).status, 429);
-    a.h.clock.t += 2_000;
+    // A valid token is never limited by the failure counter.
     assert.equal((await a.end('aaaaaaaa')).status, 404);
+    a.h.clock.t += 59_000;
+    assert.equal((await a.call('GET', '/x', { token: null })).status, 429);
+    a.h.clock.t += 2_000;
+    assert.equal((await a.call('GET', '/x', { token: null })).status, 401);
   });
   void it('FailureCounter counts in a sliding window', () => {
     let t = 0;
@@ -828,13 +830,33 @@ void describe('the listener (T-API-2, T-API-4, T-API-13; DWA-API-002, 009, 013)'
       await server.close();
     }
   });
+  void it('a request that Node itself refuses gets a JSON 400 (DWA-API-003)', async () => {
+    const { server, port } = await live();
+    try {
+      const answer = await new Promise<string>((resolve) => {
+        const s = connect(port, '127.0.0.1', () => { s.write('THIS IS NOT HTTP\r\n\r\n'); });
+        let text = '';
+        s.on('data', (c: Buffer) => { text += c.toString('utf8'); });
+        s.on('close', () => { resolve(text); });
+        s.on('error', () => { resolve(text); });
+      });
+      assert.match(answer, /^HTTP\/1\.1 400 /);
+      assert.match(answer, /Content-Type: application\/json/);
+      assert.match(answer, /"error":"bad_request"/);
+    } finally {
+      await server.close();
+    }
+  });
   void it('a request that is running when the server closes finishes, and drain waits for it', async () => {
     const { a, server, port } = await live();
     let release!: () => void;
     const gate = new Promise<void>((r) => { release = r; });
     a.h.grafana.listSilences = async () => { await gate; return []; };
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => { entered = r; });
+    a.h.grafana.listSilences = async () => { entered(); await gate; return []; };
     const pending = http(port, 'POST', '/v1/windows', JSON.stringify(GOOD), { authorization: `Bearer ${API_TOKEN}`, 'content-type': 'application/json' });
-    await new Promise((r) => setTimeout(r, 50));
+    await inside;
     const closed = server.close(5000).then(() => 'closed');
     const drained = a.h.app.drain(2000).then(() => 'drained');
     await new Promise((r) => setTimeout(r, 50));

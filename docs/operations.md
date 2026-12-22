@@ -175,8 +175,9 @@ announcement. A step that gave up on a slow call must not assume that nothing ha
 request it began. Run `list` in Slack, or `DELETE` the id.
 
 **Limits.** One caller may start 10 windows per hour. More than 20 failed authentications within 60
-seconds, from any source, make every request `429` for the rest of that minute: a flood of wrong tokens
-is cut off, and so is a correct token while it lasts. Both counters live in memory and reset at a restart.
+seconds, from any source, make further failing requests `429` instead of `401` (and they write no audit
+line) until the minute has passed; a request with a valid token is never limited by this. Both counters
+live in memory and reset at a restart.
 Requests are limited to 8 KiB.
 
 **Reload.** `systemctl reload deploy-window` applies a changed scope (`targets`, `environments`,

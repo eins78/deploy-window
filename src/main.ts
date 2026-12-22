@@ -287,8 +287,9 @@ async function run(): Promise<void> {
     if (watchdog !== undefined) clearInterval(watchdog);
     health?.stop();
     // Stop taking commands (Slack and HTTP), then give running ones up to 20 s to finish.
+    const deadline = Date.now() + 20_000;
     void Promise.all([wiring.stop(), api?.close(20_000)])
-      .then(() => app.drain(20_000))
+      .then(() => app.drain(Math.max(0, deadline - Date.now())))
       .finally(() => process.exit(0));
   };
   process.on('SIGTERM', () => { shutdown('SIGTERM'); });
