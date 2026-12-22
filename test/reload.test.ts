@@ -1,10 +1,10 @@
-// covers: DWA-CFG-004 (T-CFG-4), DWA-OPS-003 (T-OPS-3), DWA-DEP-004 (T-DEP-4), DWA-AUD-005 (T-AUD-4)
+// covers: DWA-CFG-004 (T-CFG-4), DWA-API-004, DWA-OPS-003 (T-OPS-3), DWA-DEP-004 (T-DEP-4), DWA-AUD-005 (T-AUD-4)
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { ConfigInvalid, parseConfigText } from '../src/config.js';
+import { type Config, ConfigInvalid, parseConfigText, secretEnvNames } from '../src/config.js';
 import { createLogger } from '../src/log.js';
 import { reloadConfig } from '../src/reload.js';
-import { FIXTURE_YAML } from './helpers.js';
+import { CH_A, FIXTURE_YAML } from './helpers.js';
 
 void describe('SIGHUP reload (T-CFG-4)', () => {
   const current = parseConfigText(FIXTURE_YAML);
@@ -29,6 +29,68 @@ void describe('SIGHUP reload (T-CFG-4)', () => {
     });
     assert.equal(next, current);
     assert.match(lines[0] ?? '', /config_reload_failed.*grafana\.url/);
+  });
+});
+
+void describe('SIGHUP reload and the HTTP API (T-CFG-4, DWA-CFG-004, DWA-API-004)', () => {
+  const http = (over: (s: string) => string = (s) => s) => parseConfigText(FIXTURE_YAML + over(`
+http:
+  enabled: true
+  port: 18080
+  callers:
+    ci-a:
+      token_env: T_CI_A
+      channel: ${CH_A}
+      targets: [api, web]
+      environments: [integ]
+      max_duration: 1h
+    ci-b:
+      token_env: T_CI_B
+      channel: ${CH_A}
+      targets: [api]
+      environments: [integ]
+      max_duration: 1h
+`));
+  const current = http();
+  const reload = (next: Config) => {
+    const lines: string[] = [];
+    const result = reloadConfig('x', current, createLogger({ write: (l) => lines.push(l) }), () => next);
+    return { result, line: lines[0] ?? '' };
+  };
+  const refused = (next: Config, what: string) => {
+    const r = reload(next);
+    assert.equal(r.result, current, what);
+    assert.match(r.line, /config_reload_needs_restart/);
+    assert.ok(r.line.includes(what), `${what} in ${r.line}`);
+  };
+  void it('turning the API on or off, another address or port needs a restart', () => {
+    refused(http((s) => s.replace('enabled: true', 'enabled: false')), 'http.enabled');
+    refused(http((s) => s.replace('port: 18080', 'port: 18081')), 'http.port');
+    refused(http((s) => s.replace('port: 18080', 'port: 18080\n  listen: "::1"')), 'http.listen');
+  });
+  void it('a caller that is added, or whose token variable changes, needs a restart', () => {
+    refused(http((s) => s.replace('token_env: T_CI_B', 'token_env: T_CI_OTHER')), 'http.callers.ci-b');
+    refused(
+      http((s) => `${s}    ci-c:\n      token_env: T_CI_C\n      channel: ${CH_A}\n      targets: [api]\n      environments: [integ]\n      max_duration: 1h\n`),
+      'http.callers.ci-c',
+    );
+  });
+  void it('a removed caller and a changed scope are applied', () => {
+    const removed = http((s) => s.replace(/ {4}ci-b:[\s\S]*$/, ''));
+    assert.equal(reload(removed).result, removed);
+    assert.equal(removed.http.callers.has('ci-b'), false);
+    const scoped = http((s) => s.replace('targets: [api, web]', 'targets: [api]').replace(/max_duration: 1h/, 'max_duration: 2h'));
+    const r = reload(scoped);
+    assert.equal(r.result, scoped);
+    assert.match(r.line, /config_reloaded/);
+  });
+  void it('the caller tokens are redacted from every log line', () => {
+    const names = secretEnvNames(current);
+    assert.ok(names.includes('T_CI_A') && names.includes('T_CI_B'));
+    const lines: string[] = [];
+    const log = createLogger({ write: (l) => lines.push(l), secrets: () => ['callertoken-0123456789abcdefghijklmnopq'] });
+    log.log('info', 'x', { detail: 'got callertoken-0123456789abcdefghijklmnopq here' });
+    assert.ok(!(lines[0] ?? '').includes('callertoken'));
   });
 });
 

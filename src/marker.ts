@@ -26,7 +26,8 @@ const SEPARATOR = ' | ';
 const ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz234567';
 export const SIGNATURE_OVERHEAD = ' sig='.length + 64;
 
-// Worst-case lengths of the fields that do not come from the configuration.
+// Worst-case lengths of the fields that do not come from the configuration. `u` is a Slack id (16) or an API
+// caller as `@` plus at most 15 characters (DWA-API-005): 16 either way.
 const MAX_SLACK_ID = 16;
 const MAX_TS = 20;
 const MAX_ENTRIES_DIGITS = 2;
@@ -81,7 +82,7 @@ const HEADER = new RegExp(
     ' env=(?<env>[A-Za-z][A-Za-z0-9_.-]{0,31})' +
     ' t=(?<t>[a-z0-9][a-z0-9_.-]{0,62})' +
     ' n=(?<n>[1-9][0-9]?)' +
-    ' u=(?<u>[A-Z0-9]{1,16})' +
+    ' u=(?<u>[A-Z0-9]{1,16}|@[a-z][a-z0-9-]{0,14})' +
     ' ts=(?<ts>[0-9]{1,12}\\.[0-9]{1,7})' +
     '(?: sig=(?<sig>[0-9a-f]{64}))?$',
 );

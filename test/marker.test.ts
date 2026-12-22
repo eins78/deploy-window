@@ -67,3 +67,29 @@ void describe('marker key (council finding 1)', () => {
     }
   });
 });
+
+void describe('marker user field of an API caller (T-API-8, DWA-API-007, DWA-CFG-013)', () => {
+  const key = Buffer.alloc(32, 9);
+  for (const userId of ['@ci', '@ci-example', '@a23456789012345', '@a-b-c']) {
+    void it(`${userId} round-trips, signed and unsigned`, () => {
+      for (const k of [undefined, key]) {
+        const p = parseMarker(formatMarker({ ...fields, userId }, 'm', k), 'dwa', k);
+        assert.equal(p.kind, 'own');
+        assert.equal(p.kind === 'own' ? p.marker.userId : '', userId);
+      }
+    });
+  }
+  for (const userId of ['@', '@Ci', '@1ci', '@ci_x', '@a234567890123456', '@ci ', 'ci-example', '@@ci']) {
+    void it(`${JSON.stringify(userId)} is a foreign marker`, () => {
+      assert.equal(parseMarker(formatMarker({ ...fields, userId }, ''), 'dwa').kind, 'foreign');
+    });
+  }
+  void it('the longest caller field is no longer than the Slack id that the overhead counts', () => {
+    const slack = formatMarker({ ...fields, userId: 'U'.repeat(16) }, '').length;
+    assert.equal(formatMarker({ ...fields, userId: `@${'a'.repeat(15)}` }, '').length, slack);
+  });
+  void it('a signed marker cannot be moved to another caller', () => {
+    const c = formatMarker({ ...fields, userId: '@ci-one' }, '', key);
+    assert.equal(parseMarker(c.replace('u=@ci-one', 'u=@ci-two'), 'dwa', key).kind, 'foreign');
+  });
+});

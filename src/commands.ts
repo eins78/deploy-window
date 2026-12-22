@@ -2,14 +2,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { type Announcement, renderAnnouncement, plain, slackDate, type SilenceLine, type WindowStatus } from './announce.js';
 import type { Authorizer } from './auth.js';
-import type { ChannelConfig, Config, Entry } from './config.js';
+import type { ApiCaller, ChannelConfig, Config, Entry } from './config.js';
 import { formatDuration } from './duration.js';
 import { type FailureClass, GrafanaError, type GrafanaApi } from './grafana.js';
 import { type Command, helpText, parseCommand } from './grammar.js';
 import type { Logger } from './log.js';
 import { formatMarker } from './marker.js';
 import type { ChannelLocks, RateLimit } from './memory.js';
-import { commentSafe, shown, shownList, slackEscape } from './message.js';
+import { actorText, commentSafe, shown, shownList, slackEscape } from './message.js';
 import { type SlackOut, SlackApiError } from './slack.js';
 import { classify, type FindResult, type OwnSilence, sameMatchers, type WindowView, windowsOf } from './state.js';
 
@@ -65,8 +65,59 @@ interface CreateResult {
   failure?: FailureClass;
 }
 
-/** The route of the command being handled; every audit line gets it as `via` (DWA-MEN-006). */
-const route = new AsyncLocalStorage<'mention'>();
+/** Who opens or ends a window, and how a refusal reaches them (DWA-API-007). */
+interface Actor {
+  /** A Slack user id, or `@name` for an API caller; the marker field `u`. */
+  userId: string;
+  /** `createdBy` of the silences. */
+  createdBy: string;
+  mention: SlashCommand['mention'];
+  /** Tells the actor about a refusal or failure: an ephemeral reply or thread reply; nothing for the API. */
+  say(text: string): Promise<void>;
+}
+
+export type StartRefusal =
+  | 'targets_required'
+  | 'max_silences_per_window'
+  | 'rate_limited'
+  | 'grafana_unavailable'
+  | 'max_concurrent_windows'
+  | 'conflict'
+  | 'max_matched_unchecked'
+  | 'limit'
+  | 'announcement_failed'
+  | 'window_failed';
+
+export type StartOutcome =
+  | { ok: true; windowId: string; status: 'active' | 'partial'; env: string; targets: string[]; startsAt: Date; endsAt: Date }
+  | {
+      ok: false;
+      reason: StartRefusal;
+      text: string;
+      windowId?: string;
+      status?: WindowStatus;
+      /** The windows in the way (DWA-LIM-003, DWA-LIM-005). */
+      conflicting?: string[];
+      /** Seconds, for `rate_limited`. */
+      retryAfter?: number;
+    };
+
+export type EndOutcome =
+  | { ok: true; windowId: string; status: 'ended' | 'partly ended'; incomplete: boolean }
+  | { ok: false; reason: 'none' | 'ambiguous' | 'targets_required' | 'grafana_unavailable' | 'not_found' | 'not_allowed'; text: string };
+
+/** What the HTTP layer asks for after it validated the request (DWA-API-006). */
+export interface ApiStartRequest {
+  env: string;
+  /** Canonical target names, deduplicated. */
+  targets: string[];
+  /** Minutes. */
+  duration: number;
+  message: string;
+}
+
+/** The route of the command being handled; every audit line gets it as `via` (DWA-MEN-006, DWA-API-012). */
+const route = new AsyncLocalStorage<'mention' | 'api'>();
 
 function routeLogger(log: Logger): Logger {
   return {
@@ -153,13 +204,14 @@ export class DeployWindowApp {
       return;
     }
 
+    const actor = this.slackActor(cmd);
     await this.d.locks.run(ch.id, async () => {
       switch (c.kind) {
         case 'start':
-          await this.start(cmd, c, ch, config);
+          await this.start(actor, c, ch, config);
           return;
         case 'end':
-          await this.end(cmd, c, ch, config);
+          await this.end(actor, c, ch, config);
           return;
         case 'list':
           await this.list(cmd, ch, config);
@@ -169,6 +221,20 @@ export class DeployWindowApp {
   }
 
   // ---- shared helpers ----
+
+  private slackActor(cmd: SlashCommand): Actor {
+    return {
+      userId: cmd.userId,
+      createdBy: `slack:${cmd.userId}${cmd.userName === undefined ? '' : ` (${cmd.userName})`}`,
+      mention: cmd.mention,
+      say: (text) => this.reply(cmd, text),
+    };
+  }
+
+  private apiActor(caller: ApiCaller): Actor {
+    // DWA-API-007, 014: the identity comes from the configuration entry of the token, never from the request.
+    return { userId: `@${caller.name}`, createdBy: `api:${caller.name}`, mention: undefined, say: () => Promise.resolve() };
+  }
 
   /** Ephemeral reply with chat.postEphemeral; response_url is the fallback (DWA-CMD-008). */
   private async reply(cmd: SlashCommand, text: string, threaded = true): Promise<void> {
@@ -200,9 +266,12 @@ export class DeployWindowApp {
     return classify(await this.d.grafana.listSilences(), config.limits.instance, this.d.markerKey, config.limits);
   }
 
-  private grafanaDown(cmd: SlashCommand, e: unknown): Promise<void> {
-    this.d.log.log('error', 'grafana_unavailable', { channel: cmd.channelId, error: e });
-    return this.reply(cmd, `Grafana is not reachable (${failureOf(e)}). Nothing was changed.`);
+  /** Logs, tells the actor and returns the text. */
+  private async grafanaDown(channelId: string, say: (text: string) => Promise<void>, e: unknown): Promise<string> {
+    this.d.log.log('error', 'grafana_unavailable', { channel: channelId, error: e });
+    const text = `Grafana is not reachable (${failureOf(e)}). Nothing was changed.`;
+    await say(text);
+    return text;
   }
 
   /** Expires every live silence of a window, found by window id (DWA-FAIL-002, DWA-LIM-005). */
@@ -245,23 +314,28 @@ export class DeployWindowApp {
 
   // ---- start ----
 
-  private async start(cmd: SlashCommand, c: Extract<Command, { kind: 'start' }>, ch: ChannelConfig, config: Config): Promise<void> {
+  private async start(actor: Actor, c: Extract<Command, { kind: 'start' }>, ch: ChannelConfig, config: Config): Promise<StartOutcome> {
     const base = {
       channel: ch.id,
-      user: cmd.userId,
+      user: actor.userId,
       env: c.env,
       duration: formatDuration(c.duration),
       message: c.message,
     };
-    const refuse = async (reason: string, text: string, extra: Record<string, unknown> = {}) => {
+    const refuse = async (
+      reason: StartRefusal,
+      text: string,
+      extra: Record<string, unknown> = {},
+      conflicting?: string[],
+    ): Promise<StartOutcome> => {
       this.d.log.audit('start_refused', { ...base, reason, ...extra }, 'warning');
-      await this.reply(cmd, text);
+      await actor.say(text);
+      return conflicting === undefined ? { ok: false, reason, text } : { ok: false, reason, text, conflicting };
     };
 
     const targets = c.targets.length > 0 ? c.targets : ch.select === 'all' ? [...ch.targets.keys()] : [];
     if (targets.length === 0) {
-      await refuse('targets_required', `Name at least one target: ${shownList(ch.targets.keys())}`);
-      return;
+      return refuse('targets_required', `Name at least one target: ${shownList(ch.targets.keys())}`);
     }
     const plan: PlanItem[] = [];
     for (const t of targets) {
@@ -269,39 +343,38 @@ export class DeployWindowApp {
       for (const entry of entries) plan.push({ target: t, entry, entries: entries.length });
     }
     if (plan.length > config.limits.maxSilencesPerWindow) {
-      await refuse('max_silences_per_window', `This window would need ${String(plan.length)} silences; the limit is ${String(config.limits.maxSilencesPerWindow)}.`);
-      return;
+      return refuse('max_silences_per_window', `This window would need ${String(plan.length)} silences; the limit is ${String(config.limits.maxSilencesPerWindow)}.`);
     }
 
     // DWA-LIM-004: counted before the first Grafana call, so the limit also bounds the load on Grafana.
-    if (!this.d.rateLimit.take(cmd.userId)) {
+    if (!this.d.rateLimit.take(actor.userId)) {
       const rl = this.d.rateLimit;
-      await refuse('rate_limited', `Too many starts: at most ${String(rl.max)} per ${formatDuration(Math.round(rl.windowMs / 60_000))} per user.`);
-      return;
+      const out = await refuse('rate_limited', `Too many starts: at most ${String(rl.max)} per ${formatDuration(Math.round(rl.windowMs / 60_000))} per user.`);
+      return out.ok ? out : { ...out, retryAfter: rl.retryAfter(actor.userId) };
     }
 
     let state: FindResult;
     try {
       state = await this.find(config);
     } catch (e) {
-      await this.grafanaDown(cmd, e);
-      return;
+      return { ok: false, reason: 'grafana_unavailable', text: await this.grafanaDown(ch.id, (t) => actor.say(t), e) };
     }
     const windows = windowsOf(state.own);
     if (windows.size >= config.limits.maxConcurrentWindows) {
-      await refuse('max_concurrent_windows', `${String(windows.size)} windows are active; the limit is ${String(config.limits.maxConcurrentWindows)}.`);
-      return;
+      return refuse('max_concurrent_windows', `${String(windows.size)} windows are active; the limit is ${String(config.limits.maxConcurrentWindows)}.`);
     }
     // DWA-LIM-003: one active window per (channel, target, env); a conflict blocks every target.
     const conflicts = [...windows.values()].filter(
       (w) => w.channelId === ch.id && w.env === c.env && targets.some((t) => w.targets.has(t)),
     );
     if (conflicts.length > 0) {
-      const list = conflicts.map((w) => `\`${w.id}\` by <@${w.userId}> until ${slackDate(w.endsAt)}`).join('; ');
-      await refuse('conflict', `A window is already active for these targets in ${shown(c.env)}: ${list}. Nothing was changed.`, {
-        conflicting: conflicts.map((w) => w.id),
-      });
-      return;
+      const list = conflicts.map((w) => `\`${w.id}\` by ${actorText(w.userId)} until ${slackDate(w.endsAt)}`).join('; ');
+      return refuse(
+        'conflict',
+        `A window is already active for these targets in ${shown(c.env)}: ${list}. Nothing was changed.`,
+        { conflicting: conflicts.map((w) => w.id) },
+        conflicts.map((w) => w.id),
+      );
     }
     // DWA-CFG-009: refuse when a matcher became broader than allowed.
     const maxMatched = config.limits.maxMatched;
@@ -311,12 +384,10 @@ export class DeployWindowApp {
         try {
           count = await this.d.grafana.countAlerts(p.entry.matchers);
         } catch (e) {
-          await refuse('max_matched_unchecked', `Could not count the alerts that the matchers of ${shown(p.target)} match (${failureOf(e)}). Nothing was changed.`);
-          return;
+          return refuse('max_matched_unchecked', `Could not count the alerts that the matchers of ${shown(p.target)} match (${failureOf(e)}). Nothing was changed.`);
         }
         if (count > maxMatched) {
-          await refuse('limit', `The matchers of ${shown(p.target)} match ${String(count)} alerts; the limit is ${String(maxMatched)}. Nothing was changed.`);
-          return;
+          return refuse('limit', `The matchers of ${shown(p.target)} match ${String(count)} alerts; the limit is ${String(maxMatched)}. Nothing was changed.`);
         }
       }
     }
@@ -336,7 +407,7 @@ export class DeployWindowApp {
       targets,
       startsAt,
       endsAt,
-      userId: cmd.userId,
+      userId: actor.userId,
       message: c.message,
       silences: [],
     };
@@ -349,13 +420,12 @@ export class DeployWindowApp {
     } catch (e) {
       const code = e instanceof SlackApiError ? e.code : 'unknown';
       this.d.log.audit('start_failed', { ...base, window: windowId, reason: 'announcement', slack_error: code }, 'warning');
-      await this.reply(
-        cmd,
+      const text =
         code === 'not_in_channel'
           ? 'The app is not a member of this channel. Invite it, then try again. Nothing was changed.'
-          : 'Could not post the announcement. Nothing was changed.',
-      );
-      return;
+          : 'Could not post the announcement. Nothing was changed.';
+      await actor.say(text);
+      return { ok: false, reason: 'announcement_failed', text };
     }
 
     const comment = (p: PlanItem) =>
@@ -367,13 +437,13 @@ export class DeployWindowApp {
           env: c.env,
           target: p.target,
           entries: p.entries,
-          userId: cmd.userId,
+          userId: actor.userId,
           ts,
         },
         commentSafe(c.message),
         this.d.markerKey,
       );
-    const createdBy = `slack:${cmd.userId}${cmd.userName === undefined ? '' : ` (${cmd.userName})`}`;
+    const createdBy = actor.createdBy;
 
     const results: CreateResult[] = [];
     for (const p of plan) {
@@ -397,6 +467,7 @@ export class DeployWindowApp {
         : { target: r.target, state: 'failed', failure: r.failure ?? 'rejected' },
     );
     let note: string | undefined;
+    let lostRace: WindowView | undefined;
 
     if (failedCount > 0) {
       if (created.length > 0 && ch.onPartial === 'keep') {
@@ -421,9 +492,10 @@ export class DeployWindowApp {
         const rb = await this.rollback(config, windowId);
         lines = rb.lines;
         status = rb.stillActive ? 'failed, silences still active' : 'failed';
-        note = `Window \`${race.winner.id}\` by <@${race.winner.userId}> started for the same targets at the same time and wins; this one was withdrawn.`;
+        note = `Window \`${race.winner.id}\` by ${actorText(race.winner.userId)} started for the same targets at the same time and wins; this one was withdrawn.`;
+        lostRace = race.winner;
       } else if (race.beaten.length > 0) {
-        note = await this.withdrawBeaten(config, ch.id, windowId, cmd.userId, race.beaten);
+        note = await this.withdrawBeaten(config, ch.id, windowId, actor.userId, race.beaten);
       }
     }
 
@@ -442,16 +514,21 @@ export class DeployWindowApp {
       silences: lines.map((l) => ({ target: l.target, id: l.id, result: l.state, failure: l.failure })),
     }, status === 'active' ? 'info' : 'warning');
     if (status !== 'active' && status !== 'partial') {
-      await this.reply(cmd, `The window \`${windowId}\` was not opened: ${status}. See the announcement.`);
-    } else if (cmd.mention !== undefined) {
+      const text = `The window \`${windowId}\` was not opened: ${status}. See the announcement.`;
+      await actor.say(text);
+      if (lostRace !== undefined) return { ok: false, reason: 'conflict', text, windowId, status, conflicting: [lostRace.id] };
+      return { ok: false, reason: 'window_failed', text, windowId, status };
+    }
+    if (actor.mention !== undefined) {
       // DWA-MEN-005: the final result of start goes to the channel as well ("also send to the channel").
       const r = plain(`Window \`${windowId}\` is ${status} for ${shown(c.env)}: ${shownList(targets)}, until ${slackDate(endsAt)}.`);
       try {
-        await this.d.slack.post(ch.id, r.text, r.blocks, cmd.mention.threadTs, true);
+        await this.d.slack.post(ch.id, r.text, r.blocks, actor.mention.threadTs, true);
       } catch (e) {
         this.d.log.log('warning', 'final_reply_failed', { channel: ch.id, window: windowId, error: e });
       }
     }
+    return { ok: true, windowId, status, env: c.env, targets, startsAt, endsAt };
   }
 
   /** One silence; retries only after a find shows it does not exist (DWA-GRA-007). */
@@ -547,8 +624,8 @@ export class DeployWindowApp {
       }
       this.d.log.audit('race_withdrew', { channel: channelId, window: windowId, withdrawn: r.id, still_active: stillActive }, 'warning');
       const text = stillActive
-        ? `Window \`${r.id}\` started for the same targets at the same time, but window \`${windowId}\` by <@${userId}> wins. Some of its silences could not be ended: check them in Grafana.`
-        : `Window \`${r.id}\` was withdrawn: window \`${windowId}\` by <@${userId}> started for the same targets at the same time and wins.`;
+        ? `Window \`${r.id}\` started for the same targets at the same time, but window \`${windowId}\` by ${actorText(userId)} wins. Some of its silences could not be ended: check them in Grafana.`
+        : `Window \`${r.id}\` was withdrawn: window \`${windowId}\` by ${actorText(userId)} started for the same targets at the same time and wins.`;
       const post = plain(text);
       try {
         await this.d.slack.post(channelId, post.text, post.blocks, r.ts);
@@ -557,8 +634,8 @@ export class DeployWindowApp {
       }
       notes.push(
         stillActive
-          ? `Window \`${r.id}\` by <@${r.userId}> started for the same targets at the same time and loses, but could not be fully ended: check Grafana.`
-          : `Window \`${r.id}\` by <@${r.userId}> started for the same targets at the same time and was withdrawn; this one wins.`,
+          ? `Window \`${r.id}\` by ${actorText(r.userId)} started for the same targets at the same time and loses, but could not be fully ended: check Grafana.`
+          : `Window \`${r.id}\` by ${actorText(r.userId)} started for the same targets at the same time and was withdrawn; this one wins.`,
       );
     }
     return notes.join('\n');
@@ -596,19 +673,19 @@ export class DeployWindowApp {
 
   // ---- end ----
 
-  private async end(cmd: SlashCommand, c: Extract<Command, { kind: 'end' }>, ch: ChannelConfig, config: Config): Promise<void> {
-    const base = { channel: ch.id, user: cmd.userId, env: c.env, targets: c.targets, message: c.message };
+  private async end(actor: Actor, c: Extract<Command, { kind: 'end' }>, ch: ChannelConfig, config: Config): Promise<EndOutcome> {
+    const base = { channel: ch.id, user: actor.userId, env: c.env, targets: c.targets, message: c.message };
     if (c.targets.length === 0 && ch.select === 'explicit') {
       this.d.log.audit('end_refused', { ...base, reason: 'targets_required' }, 'warning');
-      await this.reply(cmd, `Name at least one target: ${shownList(ch.targets.keys())}`);
-      return;
+      const text = `Name at least one target: ${shownList(ch.targets.keys())}`;
+      await actor.say(text);
+      return { ok: false, reason: 'targets_required', text };
     }
     let state: FindResult;
     try {
       state = await this.find(config);
     } catch (e) {
-      await this.grafanaDown(cmd, e);
-      return;
+      return { ok: false, reason: 'grafana_unavailable', text: await this.grafanaDown(ch.id, (t) => actor.say(t), e) };
     }
     const matching = [...windowsOf(state.own).values()].filter(
       (w) =>
@@ -618,17 +695,31 @@ export class DeployWindowApp {
     );
     if (matching.length === 0) {
       this.d.log.audit('end_none', base);
-      await this.reply(cmd, 'No active window matches.');
-      return;
+      const text = 'No active window matches.';
+      await actor.say(text);
+      return { ok: false, reason: 'none', text };
     }
     if (matching.length > 1) {
       this.d.log.audit('end_ambiguous', { ...base, windows: matching.map((w) => w.id) });
-      const lines = matching.map((w) => `• \`${w.id}\` ${shown(w.env)}: ${shownList(w.targets.keys())}, by <@${w.userId}>, until ${slackDate(w.endsAt)}`);
-      await this.reply(cmd, `Several windows match; nothing was ended. Repeat \`end\` with an environment or targets:\n${lines.join('\n')}`);
-      return;
+      const lines = matching.map((w) => `• \`${w.id}\` ${shown(w.env)}: ${shownList(w.targets.keys())}, by ${actorText(w.userId)}, until ${slackDate(w.endsAt)}`);
+      const text = `Several windows match; nothing was ended. Repeat \`end\` with an environment or targets:\n${lines.join('\n')}`;
+      await actor.say(text);
+      return { ok: false, reason: 'ambiguous', text };
     }
     const w = matching[0];
-    if (w === undefined) return;
+    if (w === undefined) return { ok: false, reason: 'none', text: 'No active window matches.' };
+    return this.endWindow(actor, c, ch, config, w, base);
+  }
+
+  /** Ends the selected silences of one window, replies in its thread, updates the announcement, audits. */
+  private async endWindow(
+    actor: Actor,
+    c: { targets: string[]; message: string },
+    ch: ChannelConfig,
+    config: Config,
+    w: WindowView,
+    base: Record<string, unknown>,
+  ): Promise<EndOutcome> {
     const selected = c.targets.length === 0 ? undefined : c.targets.filter((t) => w.targets.has(t));
     const notInWindow = c.targets.filter((t) => !w.targets.has(t));
     // DWA-FAIL-003: try every silence, report the ones that remain.
@@ -636,8 +727,9 @@ export class DeployWindowApp {
     const toEnd = all.filter((o) => selected === undefined || selected.includes(o.marker.target));
     if (toEnd.length === 0) {
       this.d.log.audit('end_none', { ...base, window: w.id });
-      await this.reply(cmd, `Window \`${w.id}\` has no active silence for ${shownList(c.targets)}. Nothing was ended.`);
-      return;
+      const text = `Window \`${w.id}\` has no active silence for ${shownList(c.targets)}. Nothing was ended.`;
+      await actor.say(text);
+      return { ok: false, reason: 'none', text };
     }
     const expired: OwnSilence[] = [];
     const failed: { s: OwnSilence; failure: FailureClass }[] = [];
@@ -650,24 +742,24 @@ export class DeployWindowApp {
       }
     }
     const remaining = all.filter((o) => !expired.includes(o));
-    const status: WindowStatus = remaining.length === 0 ? 'ended' : 'partly ended';
+    const status = remaining.length === 0 ? 'ended' : 'partly ended';
     if (status === 'ended') this.cancelReminder(w.id);
 
     const endedTargets = [...new Set(expired.map((o) => o.marker.target))];
-    const replyLines = [`Window \`${w.id}\` ${status} by <@${cmd.userId}>${endedTargets.length > 0 ? `: ${shownList(endedTargets)}` : ''}.`];
+    const replyLines = [`Window \`${w.id}\` ${status} by ${actorText(actor.userId)}${endedTargets.length > 0 ? `: ${shownList(endedTargets)}` : ''}.`];
     if (c.message !== '') replyLines.push(`> ${slackEscape(c.message)}`);
     if (notInWindow.length > 0) replyLines.push(`Not part of this window, so not ended: ${shownList(notInWindow)}.`);
     for (const f of failed) replyLines.push(`• ${shown(f.s.marker.target)}: could not end \`${f.s.silence.id}\` (${f.failure})`);
     const r = plain(replyLines.join('\n'));
     try {
-      await this.d.slack.post(ch.id, r.text, r.blocks, w.ts, cmd.mention !== undefined);
+      await this.d.slack.post(ch.id, r.text, r.blocks, w.ts, actor.mention !== undefined);
     } catch (e) {
       this.d.log.log('warning', 'thread_reply_failed', { channel: ch.id, window: w.id, error: e });
       try {
         await this.d.slack.post(ch.id, r.text, r.blocks);
       } catch (e2) {
         this.d.log.log('error', 'end_reply_failed', { channel: ch.id, window: w.id, error: e2 });
-        await this.reply(cmd, r.text);
+        await actor.say(r.text);
       }
     }
 
@@ -705,6 +797,54 @@ export class DeployWindowApp {
         ...failed.map((f) => ({ target: f.s.marker.target, id: f.s.silence.id, result: 'failed', failure: f.failure })),
       ],
     }, failed.length > 0 ? 'warning' : 'info');
+    return { ok: true, windowId: w.id, status, incomplete: failed.length > 0 };
+  }
+
+  // ---- HTTP API (DWA-API-006 to 008): the same start and end, for a caller that is not a Slack user ----
+
+  /** Counts the call as a running command, so `drain` waits for it (DWA-API-013). */
+  private track<T>(work: Promise<T>): Promise<T> {
+    const done = work.then(() => undefined, () => undefined);
+    this.running.add(done);
+    void done.finally(() => this.running.delete(done));
+    return work;
+  }
+
+  /** Opens a window for a caller whose request the HTTP layer already checked against its scope. */
+  apiStart(config: Config, caller: ApiCaller, req: ApiStartRequest): Promise<StartOutcome> {
+    const ch = config.channels.get(caller.channelId);
+    if (ch === undefined) return Promise.reject(new Error('caller channel is not configured'));
+    const actor = this.apiActor(caller);
+    const c: Extract<Command, { kind: 'start' }> = { kind: 'start', duration: req.duration, env: req.env, envImplied: false, targets: req.targets, message: req.message };
+    return this.track(route.run('api', () => this.d.locks.run(ch.id, () => this.start(actor, c, ch, config))));
+  }
+
+  /** Ends the window with this id when it is in the caller's channel and inside its scope (DWA-API-008). */
+  apiEnd(config: Config, caller: ApiCaller, windowId: string): Promise<EndOutcome> {
+    const ch = config.channels.get(caller.channelId);
+    if (ch === undefined) return Promise.reject(new Error('caller channel is not configured'));
+    const actor = this.apiActor(caller);
+    return this.track(
+      route.run('api', () =>
+        this.d.locks.run(ch.id, async (): Promise<EndOutcome> => {
+          const base = { channel: ch.id, user: actor.userId, window: windowId };
+          let state: FindResult;
+          try {
+            state = await this.find(config);
+          } catch (e) {
+            return { ok: false, reason: 'grafana_unavailable', text: await this.grafanaDown(ch.id, (t) => actor.say(t), e) };
+          }
+          const w = windowsOf(state.own).get(windowId);
+          if (w?.channelId !== ch.id) {
+            this.d.log.audit('end_none', base);
+            return { ok: false, reason: 'not_found', text: 'No active window with this id.' };
+          }
+          const inScope = caller.environments.includes(w.env) && [...w.targets.keys()].every((t) => caller.targets.includes(t));
+          if (!inScope) return { ok: false, reason: 'not_allowed', text: 'This window is outside the scope of the caller.' };
+          return this.endWindow(actor, { targets: [], message: '' }, ch, config, w, { channel: ch.id, user: actor.userId, env: w.env, targets: [], message: '' });
+        }),
+      ),
+    );
   }
 
   // ---- list ----
@@ -714,7 +854,7 @@ export class DeployWindowApp {
     try {
       state = await this.find(config);
     } catch (e) {
-      await this.grafanaDown(cmd, e);
+      await this.grafanaDown(cmd.channelId, (t) => this.reply(cmd, t), e);
       return;
     }
     const windows = [...windowsOf(state.own).values()].filter((w) => w.channelId === ch.id);
@@ -725,7 +865,7 @@ export class DeployWindowApp {
         .map(([t, v]) => (v.live.length < v.expected ? `${shown(t)} (incomplete: ${String(v.live.length)} of ${String(v.expected)})` : shown(t)))
         .join(', ');
       const msg = w.message === '' ? '' : ` — ${slackEscape(w.message)}`;
-      return `• \`${w.id}\` ${shown(w.env)}: ${targets}; until ${slackDate(w.endsAt)}; by <@${w.userId}>${msg}`;
+      return `• \`${w.id}\` ${shown(w.env)}: ${targets}; until ${slackDate(w.endsAt)}; by ${actorText(w.userId)}${msg}`;
     });
     if (foreign > 0) lines.push(`• ${String(foreign)} silence(s) with a foreign marker (wrong format or signature); check them in Grafana.`);
     await this.reply(cmd, lines.length === 0 ? 'No active window in this channel.' : lines.join('\n'), false);

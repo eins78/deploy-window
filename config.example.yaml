@@ -21,6 +21,20 @@ limits:
   max_matched: 50                         # optional; refuse an entry that matches more alerts
 # marker_key_env: DWA_MARKER_KEY          # optional; signs the marker with HMAC-SHA256
 # audit_file: /var/log/deploy-window/audit.jsonl   # optional; the app appends every audit line to it
+# The HTTP API for CI systems and deploy scripts (spec section 10.2). Off unless enabled. It listens on a
+# loopback address only; a reverse proxy in front restricts who may call it. Every caller has its own token
+# (an environment variable of at least 32 characters, for example from `openssl rand -hex 32`) and its own scope.
+http:
+  enabled: false
+  listen: 127.0.0.1                       # loopback only
+  port: 8080                              # required when enabled
+  callers:
+    ci-example:                           # lowercase, at most 15 characters; shown in Slack as the opener
+      token_env: DWA_HTTP_TOKEN_CI_EXAMPLE
+      channel: C0EXAMPLE01                # the channel of its windows; a request never names one
+      targets: [api]                      # the only targets it may open or end
+      environments: [integ]               # the only environments it may open or end
+      max_duration: 30m                   # its own cap, on top of the global, channel and environment caps
 auth:
   allow_usergroups: [S0EXAMPLE01]         # Slack user group ids (S…)
 channels:

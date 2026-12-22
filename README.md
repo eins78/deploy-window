@@ -37,7 +37,8 @@ Licence: Apache-2.0 ([`LICENSE`](LICENSE), [`NOTICE`](NOTICE)). Security reports
 - **No database.** The active windows are derived from the marked silences each time. A restart
   loses no window. Durable record: the announcement in Slack, the marker in each silence, and one
   JSON audit line per command on stdout.
-- **Socket Mode.** The app opens outbound WebSocket connections to Slack and listens on no port.
+- **Socket Mode.** The app opens outbound WebSocket connections to Slack and, by default, listens on
+  no port. Only the optional HTTP API (below) opens one, on a loopback address.
 
 ## Commands
 
@@ -113,6 +114,26 @@ errors appear in the thread of the message; the final result of `start` and `end
 channel; `list` stays private. It is off by default and needs the scope `app_mentions:read` and the
 `app_mention` event; see [`docs/operations.md`](docs/operations.md) and spec section 10.1.
 
+## HTTP API (optional)
+
+A CI system or deploy script that can make an HTTPS call opens and ends a window without a Slack
+user. It is off by default (`http.enabled: false`); an upgrade changes nothing for an existing
+installation. When it is on, DWA listens on a loopback address and a reverse proxy that you run in front
+adds TLS and the allowed client addresses.
+
+```sh
+curl -sS -X POST https://deploy-window.example.org/v1/windows \
+  -H "Authorization: Bearer $DWA_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"targets": ["api"], "env": "integ", "duration": "30m", "message": "release 2.4"}'
+curl -sS -X DELETE https://deploy-window.example.org/v1/windows/<window id> -H "Authorization: Bearer $DWA_TOKEN"
+```
+
+Each caller has its own token and an explicit scope in the configuration: one channel (never part of a
+request), the targets and environments it may use, and its own maximum duration. The window is the same
+as one from `/deploy start`: same silences, marker, announcement and audit trail, shown in the channel
+as opened by the caller's name (`*ci-example* (API)`). Spec section 10.2 has the routes, errors and
+limits; [`docs/operations.md`](docs/operations.md) has the setup, the proxy and the container notes.
+
 ## Configuration
 
 Two complete examples:
@@ -129,7 +150,8 @@ is invalid. The schema and every validation rule are in the specification, secti
 ## Safety model, in short
 
 - Only configured users or user-group members run `start`, `end` and `list`; a failed group lookup
-  denies access.
+  denies access. An HTTP caller (if you enable the API) has its own token and can open and end windows
+  only on the targets and environments of its entry, up to its own maximum.
 - Matchers come only from the configuration; every entry needs at least one equality matcher, and a
   regex needs `allow_regex: true` and may not match everything.
 - Durations are capped (globally, per channel, per environment). A forgotten `end` is bounded by the

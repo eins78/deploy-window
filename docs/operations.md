@@ -24,14 +24,14 @@ in brackets point there.
 6. Add the guard alert from `deploy/alert-rule.example.yaml` (DWA-OPS-005).
 
 The service needs outbound HTTPS and WSS to `*.slack.com` and to the Grafana URL. It listens on no
-port. At start it logs `self_check_slack` and `self_check_grafana`; a failed Slack check ends the
+port, unless you turn on the HTTP API (see "HTTP API" below). At start it logs `self_check_slack` and `self_check_grafana`; a failed Slack check ends the
 process and systemd restarts it.
 
 ## Container
 
 Each release publishes the image `ghcr.io/eins78/deploy-window:X.Y.Z` for `linux/amd64` and
 `linux/arm64`; a stable release also moves `latest`. Pin the exact version in production. The image
-runs as the user `node`, listens on no port and holds no secret.
+runs as the user `node`, listens on no port (unless the HTTP API is on) and holds no secret.
 
 ```yaml
 services:
@@ -92,6 +92,108 @@ A mention is authorised by the Slack user id of the poster, like a slash command
 through an AI assistant's Slack connector that is linked to a person's account, the poster is that person; give an agent
 its own Slack user where the audit trail should say who acted, and put that user on the allowlist.
 
+## HTTP API (optional)
+
+The HTTP API (spec section 10.2) lets a CI system or a deploy script open and end a window with an
+HTTPS call, when it cannot post as a Slack user. A window opened this way is the same window as one
+opened with `/deploy start`: the same silences, marker, announcement and record. The app posts as
+itself, and the announcement says who opened it: `started by *ci-example* (API)`. The API is off by
+default; an upgrade that does not add the `http` block changes nothing, and nothing listens.
+
+**Design.** DWA listens on a loopback address and serves plain HTTP. It does not do TLS and it does not
+look at client addresses. A reverse proxy that you run in front does both. The proxy is not part of
+this repository, and it must be there: without it the API is reachable from the host only.
+
+**Enable it:**
+
+1. For each caller (one per CI system or pipeline) create a token of at least 32 characters, for
+   example `openssl rand -hex 32`, and write it to `/etc/deploy-window/env` (mode `0600`) under its own
+   name. Two callers never share a token. The caller in the CI holds the same value.
+2. Add the `http` block to the configuration (the example is in `config.example.yaml`):
+
+   ```yaml
+   http:
+     enabled: true
+     listen: 127.0.0.1        # loopback only; 127.0.0.0/8 or ::1
+     port: 8080
+     callers:
+       ci-example:            # lowercase, at most 15 characters; shown in Slack as the opener
+         token_env: DWA_HTTP_TOKEN_CI_EXAMPLE
+         channel: C0EXAMPLE01 # the channel of its windows; a request never names one
+         targets: [api]       # the only targets it may open or end
+         environments: [integ] # the only environments it may open or end
+         max_duration: 30m    # its own cap, on top of the global, channel and environment caps
+   ```
+
+   Every list is explicit. A caller has no right that its entry does not list: it cannot open `prod`
+   with a token that lists `integ`, and it cannot choose the channel. Check the file with
+   `check-config`.
+3. Restart the service (`systemctl restart deploy-window`). The listener, the port and the callers
+   are bound at start. The log shows `api_listening`. If the port is in use DWA logs `api_listen_failed`
+   and exits with status 1; a missing, short or shared token exits with status 2.
+4. Put a reverse proxy in front that terminates TLS and lets only the CI system's address through. A
+   minimal nginx location, with a documentation address in place of the real one:
+
+   ```nginx
+   location /v1/windows {
+       allow 192.0.2.10;      # the CI system's address
+       deny all;
+       proxy_pass http://127.0.0.1:8080;
+       client_max_body_size 8k;
+   }
+   ```
+
+   `/v1/windows` also covers `/v1/windows/<id>`. Do not forward other paths. Do not log request
+   headers in the proxy: they hold the token.
+
+**Use it** (the host name is a placeholder):
+
+```sh
+# open a window; the answer has the id
+curl -sS -X POST https://deploy-window.example.org/v1/windows \
+  -H "Authorization: Bearer $DWA_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"targets": ["api"], "env": "integ", "duration": "30m", "message": "release 2.4"}'
+# {"window":"abcd2345","status":"active","env":"integ","targets":["api"],"starts_at":"…","ends_at":"…"}
+
+# end it when the deploy is done
+curl -sS -X DELETE https://deploy-window.example.org/v1/windows/abcd2345 -H "Authorization: Bearer $DWA_TOKEN"
+# {"window":"abcd2345","status":"ended"}
+```
+
+`targets` and `duration` are required. `env` is optional when the caller's entry lists one
+environment; the channel's `default_environment` does not apply. Names ignore case, as in commands.
+A caller can end any window of its channel that it could have opened (inside its targets and
+environments), also one that a person opened. An id that is unknown, already ended, malformed or of
+another channel gives `404`, so a cleanup step in a pipeline can treat `404` as done.
+
+**Answers.** `201` for a window, `200` for an end, otherwise `{"error": "<code>", "detail": "…"}`. The
+codes are in the specification (DWA-API-011). A CI step should retry on `429` (after `Retry-After`) and
+`5xx`, and treat the rest as final: `401` is a wrong token, `403` a request outside the caller's scope,
+`409` an existing window (the answer names it in `conflicting`), `422` a value the rules refuse.
+`502 window_failed` means the window was not opened (and was rolled back where possible): look at the
+announcement. A step that gave up on a slow call must not assume that nothing happened: DWA finishes the
+request it began. Run `list` in Slack, or `DELETE` the id.
+
+**Limits.** One caller may start 10 windows per hour. More than 20 failed authentications within 60
+seconds, from any source, make every request `429` for the rest of that minute: a flood of wrong tokens
+is cut off, and so is a correct token while it lasts. Both counters live in memory and reset at a restart.
+Requests are limited to 8 KiB.
+
+**Reload.** `systemctl reload deploy-window` applies a changed scope (`targets`, `environments`,
+`max_duration`, `channel`) and a removed caller at once. A new caller, a changed `token_env` and a change
+of `http.enabled`, `http.listen` or `http.port` need a restart; the reload is refused as a whole (log
+line `config_reload_needs_restart`). To revoke a caller in an emergency, remove it and reload.
+
+**Logs.** One `api_request` line per request (method, route, status, caller, milliseconds; never a header,
+a query string or a body), and the audit lines of every start and end with `"via":"api"` and
+`"user":"@<caller>"`. A refused request writes `api_unauthorized` (a failed authentication, with the
+reason class `missing`, `malformed` or `unknown`) or `api_refused` (an authenticated request outside its
+scope or malformed, with the code).
+
+**Container.** A loopback address in a container is not reachable from outside it. Run the reverse proxy
+in the container's network namespace (for example a Compose service with `network_mode: "service:deploy_window"`),
+or use host networking. Do not publish the port: it would face the network without the proxy.
+
 ## Token rotation
 
 Rotate a token when it expires, when staff change, or when it may have leaked (DWA-OPS-004).
@@ -104,6 +206,10 @@ Rotate a token when it expires, when staff change, or when it may have leaked (D
 - **Slack app-level token:** generate a new app-level token (`connections:write`), write it to the
   env file, restart, check for `slack_connected`, then revoke the old token. A leaked app-level
   token lets someone receive a share of the commands, so revoke it at once.
+- **HTTP caller token:** write a new value to the env file under the caller's variable, restart the
+  service, and change the secret in the CI system at the same time: the old value stops working at the
+  restart. Rotate at once when a CI system's secrets may have leaked, and remove the caller and reload
+  if the CI system is gone. A caller's token only opens and ends windows inside that caller's scope.
 - **Marker key (`marker_key_env`):** a new key makes the silences of running windows look foreign
   (they show as "foreign marker" in `list` and DWA will not end them). Rotate the key when no window
   is active, or end the old windows by hand in Grafana (see below).
@@ -131,7 +237,8 @@ state is lost: reminders of running windows are not posted, and the rate limit r
 A configuration change does not need a restart: `systemctl reload deploy-window` sends `SIGHUP`. A
 file with errors is refused and the old configuration stays (log line `config_reload_failed`).
 Some keys are bound at start and need a restart: the token and key variable names, `slack.command`,
-`grafana.url`, `grafana.alertmanager`, `audit_file` and `limits.instance`. A reload that changes one
+`grafana.url`, `grafana.alertmanager`, `audit_file`, `limits.instance`, and the HTTP API's `http.enabled`,
+`http.listen`, `http.port` and the token variable of each caller. A reload that changes one
 of them is refused as a whole (log line `config_reload_needs_restart`). Change `limits.instance`
 only when no window is active: running windows keep the old prefix and become invisible to the app.
 

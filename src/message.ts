@@ -39,6 +39,11 @@ export function hasTokenShape(text: string): boolean {
   return found;
 }
 
+/** The actor of a window as people read it: a Slack mention, or `*name* (API)` for an API caller `@name` (DWA-API-007). */
+export function actorText(userId: string): string {
+  return userId.startsWith('@') ? `*${userId.slice(1)}* (API)` : `<@${userId}>`;
+}
+
 /** Environment and target names are lowercase in the configuration and in markers, and uppercase for people. */
 export function shown(name: string): string {
   return name.toUpperCase();
