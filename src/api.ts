@@ -15,6 +15,8 @@ import { codePointLength, normalizeMessage } from './message.js';
 export const MAX_BODY_BYTES = 8 * 1024;
 /** DWA-API-004: a token is at least this long (`openssl rand -hex 32` gives 64). */
 export const MIN_TOKEN_LENGTH = 32;
+/** DWA-API-004: a longer token could never authenticate, so a start refuses it. */
+export const MAX_TOKEN_LENGTH = 512;
 const HEADERS_TIMEOUT_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 const WINDOW_ID = /^[a-z2-7]{8}$/;
@@ -125,8 +127,8 @@ export function loadApiTokens(config: Config, env: NodeJS.ProcessEnv): Map<strin
       problems.push(`environment variable ${caller.tokenEnv} is not set (caller ${caller.name})`);
       continue;
     }
-    if (value.length < MIN_TOKEN_LENGTH || !TOKEN_CHARS.test(value)) {
-      problems.push(`${caller.tokenEnv} must hold at least ${String(MIN_TOKEN_LENGTH)} characters of [A-Za-z0-9._~+/=-] (caller ${caller.name})`);
+    if (value.length < MIN_TOKEN_LENGTH || value.length > MAX_TOKEN_LENGTH || !TOKEN_CHARS.test(value)) {
+      problems.push(`${caller.tokenEnv} must hold ${String(MIN_TOKEN_LENGTH)} to ${String(MAX_TOKEN_LENGTH)} characters of [A-Za-z0-9._~+/=-] (caller ${caller.name})`);
       continue;
     }
     const digest = digestOf(value);
@@ -150,7 +152,7 @@ function authenticate(header: string | string[] | undefined, tokens: Map<string,
   if (header === undefined) return { ok: false, reason: 'missing' };
   const m = typeof header === 'string' ? /^bearer ([^\s]+)$/i.exec(header) : null;
   const token = m?.[1];
-  if (token === undefined || token.length > 512 || !TOKEN_CHARS.test(token)) return { ok: false, reason: 'malformed' };
+  if (token === undefined || token.length > MAX_TOKEN_LENGTH || !TOKEN_CHARS.test(token)) return { ok: false, reason: 'malformed' };
   const presented = digestOf(token);
   let found: string | undefined;
   for (const [name, digest] of tokens) {
@@ -214,6 +216,11 @@ interface Context {
   caller: string | undefined;
 }
 
+/** Only a known method is logged as sent (DWA-API-012). */
+function methodLabel(method: string): string {
+  return ['GET', 'POST', 'DELETE', 'PUT', 'PATCH', 'HEAD', 'OPTIONS'].includes(method) ? method : 'other';
+}
+
 export async function handleApi(d: ApiDeps, req: ApiRequest): Promise<ApiResponse> {
   const now = d.now ?? Date.now;
   const t0 = now();
@@ -225,8 +232,7 @@ export async function handleApi(d: ApiDeps, req: ApiRequest): Promise<ApiRespons
     d.log.log('error', 'api_failed', { route: ctx.route, caller: ctx.caller, error: e });
     res = failure('internal');
   }
-  const method = ['GET', 'POST', 'DELETE', 'PUT', 'PATCH', 'HEAD', 'OPTIONS'].includes(req.method) ? req.method : 'other';
-  d.log.log('info', 'api_request', { method, route: ctx.route, status: res.status, caller: ctx.caller ?? null, ms: now() - t0 });
+  d.log.log('info', 'api_request', { method: methodLabel(req.method), route: ctx.route, status: res.status, caller: ctx.caller ?? null, ms: now() - t0 });
   return res;
 }
 
@@ -353,7 +359,11 @@ function startResponse(o: StartOutcome): ApiResponse {
 
 async function endWindow(d: ApiDeps, config: Config, caller: ApiCaller, id: string, refused: Refused): Promise<ApiResponse> {
   // A malformed id and an unknown one look the same (DWA-API-008).
-  if (!WINDOW_ID.test(id)) return failure('window_not_found');
+  if (!WINDOW_ID.test(id)) {
+    // Audited like an unknown id (DWA-API-012); the text that was sent is not written.
+    d.log.audit('end_none', { channel: caller.channelId, user: `@${caller.name}`, malformed_id: true, via: 'api' });
+    return failure('window_not_found');
+  }
   return endResponse(await d.app.apiEnd(config, caller, id), id, refused);
 }
 
@@ -391,13 +401,14 @@ function send(res: ServerResponse, r: ApiResponse): void {
 
 /** Reads at most MAX_BODY_BYTES, then hands the request to `handleApi` (DWA-API-009). */
 function serve(d: ApiDeps, req: IncomingMessage, res: ServerResponse): void {
+  const t0 = (d.now ?? Date.now)();
   const chunks: Buffer[] = [];
   let size = 0;
   let over = false;
   const tooLarge = (): void => {
     if (over) return;
     over = true;
-    d.log.log('info', 'api_request', { method: 'other', route: '-', status: 413, caller: null, ms: 0 });
+    d.log.log('info', 'api_request', { method: methodLabel(req.method ?? ''), route: '-', status: 413, caller: null, ms: (d.now ?? Date.now)() - t0 });
     send(res, failure('payload_too_large'));
     // Stop reading: the rest of the body is not wanted. The connection closes after the response.
     res.once('finish', () => { req.destroy(); });

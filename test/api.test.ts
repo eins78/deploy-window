@@ -168,9 +168,17 @@ void describe('tokens (T-API-5; DWA-API-004)', () => {
     delete unset.T_CI_API;
     refuse(unset, /T_CI_API is not set/);
     refuse({ ...TOKENS, T_CI_API: '' }, /T_CI_API is not set/);
-    refuse({ ...TOKENS, T_CI_API: 'short' }, /T_CI_API must hold at least 32 characters/);
-    refuse({ ...TOKENS, T_CI_API: `${'a'.repeat(40)} ` }, /T_CI_API must hold at least 32 characters of/);
+    refuse({ ...TOKENS, T_CI_API: 'short' }, /T_CI_API must hold 32 to 512 characters/);
+    refuse({ ...TOKENS, T_CI_API: 'a'.repeat(513) }, /T_CI_API must hold 32 to 512 characters/);
+    refuse({ ...TOKENS, T_CI_API: `${'a'.repeat(40)} ` }, /T_CI_API must hold 32 to 512 characters of/);
     refuse({ ...TOKENS, T_CI_ALL: TOKENS.T_CI_API }, /T_CI_ALL holds the same token as caller ci-api/);
+  });
+  void it('a token of exactly 512 characters loads and authenticates; 513 is refused at start', async () => {
+    const long = 'k'.repeat(512);
+    const a = makeApi();
+    a.deps.tokens = loadApiTokens(config, { ...TOKENS, T_CI_API: long });
+    assert.equal((await a.start(GOOD, long)).status, 201);
+    assert.throws(() => loadApiTokens(config, { ...TOKENS, T_CI_API: `${long}k` }), /32 to 512 characters/);
   });
   void it('reports every problem at once and never prints a token value', () => {
     try {
@@ -602,6 +610,15 @@ void describe('ending a window (T-API-10; DWA-API-008)', () => {
     assert.equal(a.h.grafana.active().length, 0);
     assert.match(a.h.slack.lastUpdate(), /\*ended\*/);
   });
+  void it('a malformed id writes the end_none audit line, like an unknown id, without the text sent', async () => {
+    const a = makeApi();
+    await a.end('aaaaaaaa');
+    await a.end('NOT-AN-ID<script>');
+    const [unknown, malformed] = audits(a.h.lines, 'end_none');
+    assert.equal(unknown?.window, 'aaaaaaaa');
+    assert.deepEqual([malformed?.malformed_id, malformed?.user, malformed?.via, malformed?.window], [true, '@ci-api', 'api', undefined]);
+    assert.ok(!JSON.stringify(a.h.lines).includes('script'));
+  });
   void it('a silence that cannot be expired: 502 end_incomplete, status partly ended, no silence id in the answer', async () => {
     const a = makeApi();
     const { json } = await a.start({ targets: ['api'], env: 'prod', duration: '30m' }, ALL_TOKEN);
@@ -794,7 +811,7 @@ void describe('the listener (T-API-2, T-API-4, T-API-13; DWA-API-002, 009, 013)'
     }
   });
   void it('a body larger than 8 KiB is 413 and is not read (declared length)', async () => {
-    const { server, port } = await live();
+    const { a, server, port } = await live();
     try {
       const answer = await new Promise<string>((resolve, reject) => {
         const s = connect(port, '127.0.0.1', () => {
@@ -807,6 +824,10 @@ void describe('the listener (T-API-2, T-API-4, T-API-13; DWA-API-002, 009, 013)'
       });
       assert.match(answer, /^HTTP\/1\.1 413 /);
       assert.match(answer, /"error":"payload_too_large"/);
+      const line = a.h.lines.find((l) => l.event === 'api_request' && l.status === 413);
+      assert.ok(line);
+      assert.deepEqual([line.method, line.route, line.caller], ['POST', '-', null]);
+      assert.equal(typeof line.ms, 'number');
     } finally {
       await server.close();
     }
