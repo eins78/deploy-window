@@ -1,5 +1,6 @@
 // Configuration file: one YAML file, validated as a whole at start (spec section 4).
 import { readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
 import { load as loadYaml } from 'js-yaml';
 import { z } from 'zod';
 import { parseDuration } from './duration.js';
@@ -40,6 +41,26 @@ export interface ChannelConfig {
   targets: Map<string, Map<string, Entry[]>>;
 }
 
+/** One caller of the HTTP API (DWA-API-005). Every list is explicit: there are no defaults. */
+export interface ApiCaller {
+  name: string;
+  tokenEnv: string;
+  channelId: string;
+  /** Canonical (configured) target names. */
+  targets: string[];
+  /** Canonical environment names. */
+  environments: string[];
+  /** Minutes. */
+  maxDuration: number;
+}
+
+export interface HttpConfig {
+  enabled: boolean;
+  listen: string;
+  port: number | undefined;
+  callers: Map<string, ApiCaller>;
+}
+
 export interface Config {
   version: 1;
   slack: { command: string; botTokenEnv: string; appTokenEnv: string; mentions: boolean };
@@ -55,6 +76,7 @@ export interface Config {
   };
   markerKeyEnv: string | undefined;
   auditFile: string | undefined;
+  http: HttpConfig;
   channels: Map<string, ChannelConfig>;
 }
 
@@ -109,6 +131,21 @@ const channelSchema = z.strictObject({
 
 const envVarName = z.string().regex(ENV_VAR, 'not an environment variable name');
 
+const callerSchema = z.strictObject({
+  token_env: envVarName,
+  channel: z.string(),
+  targets: z.array(z.string()).min(1),
+  environments: z.array(z.string()).min(1),
+  max_duration: durationText,
+});
+
+const httpSchema = z.strictObject({
+  enabled: z.boolean().default(false),
+  listen: z.string().default('127.0.0.1'),
+  port: z.number().int().optional(),
+  callers: z.record(z.string(), callerSchema).default({}),
+});
+
 const fileSchema = z.strictObject({
   version: z.literal(1, { message: 'unknown version (supported: 1)' }),
   slack: z.strictObject({
@@ -135,6 +172,7 @@ const fileSchema = z.strictObject({
     .prefault({}),
   marker_key_env: envVarName.optional(),
   audit_file: z.string().min(1).optional(),
+  http: httpSchema.prefault({}),
   auth: authSchema.default({}),
   channels: z.record(z.string(), channelSchema),
 });
@@ -333,6 +371,75 @@ function isLoopback(url: string): boolean {
   }
 }
 
+const CALLER_NAME = /^[a-z][a-z0-9-]{0,14}$/;
+
+/** DWA-API-002: a literal loopback address only (an IPv4 address in 127.0.0.0/8, or ::1). */
+export function isLoopbackLiteral(host: string): boolean {
+  return host === '::1' || (isIP(host) === 4 && host.startsWith('127.'));
+}
+
+/** DWA-API-001, 002, 005: the http block is validated whether or not the API is enabled. */
+function validateHttp(
+  file: FileConfig,
+  channels: Map<string, ChannelConfig>,
+  minDuration: number,
+  errors: ConfigError[],
+): HttpConfig {
+  const raw = file.http;
+  if (!isLoopbackLiteral(raw.listen)) {
+    errors.push({ path: 'http.listen', message: 'must be a loopback address (127.0.0.0/8 or ::1); a reverse proxy faces the network (DWA-API-002)' });
+  }
+  if (raw.port !== undefined && (raw.port < 1 || raw.port > 65535)) {
+    errors.push({ path: 'http.port', message: 'must be between 1 and 65535' });
+  }
+  if (raw.enabled && raw.port === undefined) errors.push({ path: 'http.port', message: 'is required when http.enabled is true' });
+  const names = Object.keys(raw.callers);
+  if (raw.enabled && names.length === 0) errors.push({ path: 'http.callers', message: 'http.enabled needs at least one caller' });
+
+  const callers = new Map<string, ApiCaller>();
+  const tokenEnvOwner = new Map<string, string>();
+  for (const name of names) {
+    const c = raw.callers[name];
+    if (c === undefined) continue;
+    const at = `http.callers.${name}`;
+    const before = errors.length;
+    if (name !== name.toLowerCase()) errors.push({ path: at, message: `caller names are lowercase: write "${name.toLowerCase()}"` });
+    else if (!CALLER_NAME.test(name)) errors.push({ path: at, message: `caller "${name}" must match [a-z][a-z0-9-]{0,14}` });
+
+    const owner = tokenEnvOwner.get(c.token_env);
+    if (owner !== undefined) errors.push({ path: `${at}.token_env`, message: `${c.token_env} is already the token of caller "${owner}"; every caller has its own token` });
+    else tokenEnvOwner.set(c.token_env, name);
+
+    const minutes = parseDuration(c.max_duration);
+    if (minutes !== undefined && minutes < minDuration) errors.push({ path: `${at}.max_duration`, message: 'max_duration is below min_duration' });
+
+    const ch = channels.get(c.channel);
+    if (!Object.hasOwn(file.channels, c.channel)) {
+      errors.push({ path: `${at}.channel`, message: `"${c.channel}" is not a configured channel` });
+    }
+    const targets: string[] = [];
+    c.targets.forEach((t, i) => {
+      const p = `${at}.targets[${String(i)}]`;
+      if (t !== t.toLowerCase()) errors.push({ path: p, message: `target names are lowercase: write "${t.toLowerCase()}"` });
+      else if (targets.includes(t)) errors.push({ path: p, message: `target "${t}" is listed twice` });
+      else if (ch !== undefined && !ch.targets.has(t)) errors.push({ path: p, message: `"${t}" is not a target of channel ${c.channel}` });
+      targets.push(t);
+    });
+    const environments: string[] = [];
+    c.environments.forEach((e, i) => {
+      const p = `${at}.environments[${String(i)}]`;
+      if (e !== e.toLowerCase()) errors.push({ path: p, message: `environment names are lowercase: write "${e.toLowerCase()}"` });
+      else if (environments.includes(e)) errors.push({ path: p, message: `environment "${e}" is listed twice` });
+      else if (ch !== undefined && !ch.environments.includes(e)) errors.push({ path: p, message: `"${e}" is not an environment of channel ${c.channel}` });
+      environments.push(e);
+    });
+    if (errors.length === before && minutes !== undefined) {
+      callers.set(name, { name, tokenEnv: c.token_env, channelId: c.channel, targets, environments, maxDuration: minutes });
+    }
+  }
+  return { enabled: raw.enabled, listen: raw.listen, port: raw.port, callers };
+}
+
 /** Validates parsed YAML. Throws ConfigInvalid with every error found. */
 export function validateConfig(data: unknown): Config {
   const errors: ConfigError[] = [];
@@ -361,6 +468,7 @@ export function validateConfig(data: unknown): Config {
     if (ch) channels.set(id, ch);
   }
   if (Object.keys(file.channels).length === 0) errors.push({ path: 'channels', message: 'no channel configured' });
+  const http = validateHttp(file, channels, minDuration, errors);
 
   // DWA-CFG-013: marker plus message fit into one silence comment.
   let longestEnv = 0;
@@ -401,6 +509,7 @@ export function validateConfig(data: unknown): Config {
     },
     markerKeyEnv: file.marker_key_env,
     auditFile: file.audit_file,
+    http,
     channels,
   };
 }
@@ -431,9 +540,14 @@ export function loadConfigFile(path: string): Config {
   return parseConfigText(text);
 }
 
-/** Every env variable that holds a secret, for redaction (DWA-DEP-004). */
-export function secretEnvNames(c: Config): string[] {
+/** The variables that a reload cannot change: the Slack and Grafana tokens and the marker key. */
+export function boundSecretEnvNames(c: Config): string[] {
   const names = [c.slack.botTokenEnv, c.slack.appTokenEnv, c.grafana.tokenEnv];
   if (c.markerKeyEnv !== undefined) names.push(c.markerKeyEnv);
   return names;
+}
+
+/** Every env variable that holds a secret, for redaction (DWA-DEP-004), also the HTTP caller tokens. */
+export function secretEnvNames(c: Config): string[] {
+  return [...boundSecretEnvNames(c), ...[...c.http.callers.values()].map((k) => k.tokenEnv)];
 }

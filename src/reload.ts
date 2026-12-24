@@ -1,12 +1,20 @@
 // DWA-CFG-004: reload on SIGHUP. A file that fails validation keeps the old configuration.
 // Keys that are bound at start (tokens, command, Grafana client, marker, audit file, instance)
 // cannot change on reload; a file that changes them is refused and needs a restart.
-import { type Config, ConfigInvalid, loadConfigFile, secretEnvNames } from './config.js';
+import { boundSecretEnvNames, type Config, ConfigInvalid, loadConfigFile } from './config.js';
 import type { Logger } from './log.js';
 
 export function restartOnlyChanges(current: Config, next: Config): string[] {
   const changed: string[] = [];
-  if (secretEnvNames(next).join() !== secretEnvNames(current).join()) changed.push('token or key variables');
+  if (boundSecretEnvNames(next).join() !== boundSecretEnvNames(current).join()) changed.push('token or key variables');
+  // DWA-API-001, 002, 004: the listener and the caller tokens are read at start. A removed caller or a changed
+  // scope is applied by a reload (the handler reads the live configuration), a new caller or token is not.
+  if (next.http.enabled !== current.http.enabled) changed.push('http.enabled');
+  if (next.http.listen !== current.http.listen) changed.push('http.listen');
+  if (next.http.port !== current.http.port) changed.push('http.port');
+  for (const caller of next.http.callers.values()) {
+    if (current.http.callers.get(caller.name)?.tokenEnv !== caller.tokenEnv) changed.push(`http.callers.${caller.name}`);
+  }
   if (next.slack.command !== current.slack.command) changed.push('slack.command');
   if (next.grafana.url !== current.grafana.url) changed.push('grafana.url');
   if (next.grafana.alertmanager !== current.grafana.alertmanager) changed.push('grafana.alertmanager');

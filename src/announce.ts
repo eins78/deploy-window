@@ -1,6 +1,6 @@
 // Text of the announcement, thread replies and list output (DWA-ANN-*, DWA-MSG-003).
 import type { FailureClass } from './grafana.js';
-import { shown, shownList, slackEscape } from './message.js';
+import { actorText, shown, shownList, slackEscape } from './message.js';
 import { type Block, textBlock } from './slack.js';
 
 export type WindowStatus =
@@ -58,7 +58,7 @@ export function renderAnnouncement(a: Announcement): { text: string; blocks: Blo
   const lines = [
     `*Deploy window* \`${a.windowId}\` · *${a.status}* · ${shown(a.env)}`,
     `Targets: ${shownList(a.targets)}`,
-    `From ${slackDate(a.startsAt)} to ${slackDate(a.endsAt)}, started by <@${a.userId}>`,
+    `From ${slackDate(a.startsAt)} to ${slackDate(a.endsAt)}, started by ${actorText(a.userId)}`,
   ];
   if (a.message !== '') lines.push(`> ${slackEscape(a.message)}`);
   if (a.status === 'starting') {

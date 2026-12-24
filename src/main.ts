@@ -5,6 +5,7 @@ import { writeFileSync } from 'node:fs';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { LogLevel, SocketModeClient } from '@slack/socket-mode';
 import { WebClient } from '@slack/web-api';
+import { ApiTokenError, type ApiServer, loadApiTokens, startApiServer } from './api.js';
 import { Authorizer } from './auth.js';
 import { DeployWindowApp } from './commands.js';
 import { type Config, ConfigInvalid, configPath, loadConfigFile, secretEnvNames } from './config.js';
@@ -13,7 +14,7 @@ import { GrafanaClient } from './grafana.js';
 import { HealthFile } from './health.js';
 import { createLogger, type Logger, redact } from './log.js';
 import { newWindowId, parseMarkerKey } from './marker.js';
-import { ChannelLocks, Dedupe, RateLimit } from './memory.js';
+import { ChannelLocks, Dedupe, FailureCounter, RateLimit } from './memory.js';
 import { SlackApiError, usergroupMembers, WebSlackOut } from './slack.js';
 import { wireSockets } from './socket.js';
 
@@ -133,6 +134,19 @@ async function run(): Promise<void> {
     } catch (e) {
       process.stderr.write(`${config.markerKeyEnv}: ${(e as Error).message}\n`);
       process.exit(EXIT_CONFIG);
+    }
+  }
+  // DWA-API-004: with the API on, every caller's token must be set, long enough and unique.
+  let apiTokens: Map<string, Buffer> | undefined;
+  if (config.http.enabled) {
+    try {
+      apiTokens = loadApiTokens(config, process.env);
+    } catch (e) {
+      if (e instanceof ApiTokenError) {
+        for (const problem of e.problems) process.stderr.write(`${problem}\n`);
+        process.exit(EXIT_CONFIG);
+      }
+      throw e;
     }
   }
   const secretNames = secretEnvNames(config);
@@ -256,14 +270,26 @@ async function run(): Promise<void> {
   for (const s of sockets) await s.start();
   log.log('info', 'started', { connections: CONNECTIONS, channels: config.channels.size, instance: config.limits.instance });
 
+  // DWA-API-001, 002: the HTTP API listens only when it is enabled, on its loopback address.
+  let api: ApiServer | undefined;
+  if (apiTokens !== undefined) {
+    try {
+      api = await startApiServer(config, { config: () => config, app, log, tokens: apiTokens, failures: new FailureCounter() });
+    } catch (e) {
+      log.log('error', 'api_listen_failed', { listen: config.http.listen, port: config.http.port, error: e });
+      process.exit(1);
+    }
+    if (api !== undefined) log.log('info', 'api_listening', { ...api.address(), callers: config.http.callers.size });
+  }
+
   const shutdown = (signal: string) => {
     log.log('info', 'stopping', { signal });
     if (watchdog !== undefined) clearInterval(watchdog);
     health?.stop();
-    // Stop taking commands, then give running ones up to 20 s to finish.
-    void wiring
-      .stop()
-      .then(() => app.drain(20_000))
+    // Stop taking commands (Slack and HTTP), then give running ones up to 20 s to finish.
+    const deadline = Date.now() + 20_000;
+    void Promise.all([wiring.stop(), api?.close(20_000)])
+      .then(() => app.drain(Math.max(0, deadline - Date.now())))
       .finally(() => process.exit(0));
   };
   process.on('SIGTERM', () => { shutdown('SIGTERM'); });

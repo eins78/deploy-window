@@ -1,4 +1,4 @@
-// covers: DWA-ST-001, DWA-ST-006, DWA-CFG-010 (T-ST-1, T-ST-6)
+// covers: DWA-ST-001, DWA-ST-006, DWA-CFG-010, DWA-API-007, DWA-CFG-013 (T-ST-1, T-ST-6, T-API-8)
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { formatMarker, newWindowId, parseMarker, parseMarkerKey } from '../src/marker.js';
@@ -65,5 +65,31 @@ void describe('marker key (council finding 1)', () => {
     for (const bad of ['', 'short', 'a'.repeat(63), 'a'.repeat(66), 'g'.repeat(64), 'not hex at all but sixty-four characters long, really, padded....']) {
       assert.throws(() => parseMarkerKey(bad), /32 random bytes/);
     }
+  });
+});
+
+void describe('marker user field of an API caller (T-API-8, DWA-API-007, DWA-CFG-013)', () => {
+  const key = Buffer.alloc(32, 9);
+  for (const userId of ['@ci', '@ci-example', '@a23456789012345', '@a-b-c']) {
+    void it(`${userId} round-trips, signed and unsigned`, () => {
+      for (const k of [undefined, key]) {
+        const p = parseMarker(formatMarker({ ...fields, userId }, 'm', k), 'dwa', k);
+        assert.equal(p.kind, 'own');
+        assert.equal(p.kind === 'own' ? p.marker.userId : '', userId);
+      }
+    });
+  }
+  for (const userId of ['@', '@Ci', '@1ci', '@ci_x', '@a234567890123456', '@ci ', 'ci-example', '@@ci']) {
+    void it(`${JSON.stringify(userId)} is a foreign marker`, () => {
+      assert.equal(parseMarker(formatMarker({ ...fields, userId }, ''), 'dwa').kind, 'foreign');
+    });
+  }
+  void it('the longest caller field is no longer than the Slack id that the overhead counts', () => {
+    const slack = formatMarker({ ...fields, userId: 'U'.repeat(16) }, '').length;
+    assert.equal(formatMarker({ ...fields, userId: `@${'a'.repeat(15)}` }, '').length, slack);
+  });
+  void it('a signed marker cannot be moved to another caller', () => {
+    const c = formatMarker({ ...fields, userId: '@ci-one' }, '', key);
+    assert.equal(parseMarker(c.replace('u=@ci-one', 'u=@ci-two'), 'dwa', key).kind, 'foreign');
   });
 });

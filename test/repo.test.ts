@@ -71,8 +71,8 @@ void describe('repository content', () => {
     for (const n of names) assert.doesNotMatch(n, /openai|anthropic|langchain|llm|ollama|gemini|mistral|cohere/i);
     assert.deepEqual(Object.keys(pkg.dependencies).sort(), ['@slack/socket-mode', '@slack/web-api', 'js-yaml', 'zod']);
   });
-  void it('the code opens no listening socket (T-SLK-2)', () => {
-    for (const f of readdirSync('src')) {
+  void it('the code opens no listening socket except the optional HTTP API in src/api.ts (T-SLK-2)', () => {
+    for (const f of readdirSync('src').filter((name) => name !== 'api.ts')) {
       assert.doesNotMatch(read(`src/${f}`), /createServer|\.listen\(/, f);
     }
   });

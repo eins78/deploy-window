@@ -37,6 +37,38 @@ export class Dedupe {
   }
 }
 
+/**
+ * Failed authentications of the HTTP API over all sources (DWA-API-010). Every request comes from the reverse
+ * proxy, so a count per client address would mean nothing.
+ */
+export class FailureCounter {
+  private times: number[] = [];
+
+  constructor(
+    readonly max = 20,
+    readonly windowMs = 60_000,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  private prune(): void {
+    const t = this.now();
+    this.times = this.times.filter((x) => t - x < this.windowMs);
+  }
+
+  record(): void {
+    this.prune();
+    this.times.push(this.now());
+  }
+
+  /** Seconds until the oldest failure leaves the window, when more than `max` are in it; else undefined. */
+  blockedFor(): number | undefined {
+    this.prune();
+    const oldest = this.times[0];
+    if (this.times.length <= this.max || oldest === undefined) return undefined;
+    return Math.max(1, Math.ceil((oldest + this.windowMs - this.now()) / 1000));
+  }
+}
+
 /** Sliding-window counter per key (DWA-LIM-004: 10 starts per user per hour). */
 export class RateLimit {
   private readonly hits = new Map<string, number[]>();
@@ -58,5 +90,11 @@ export class RateLimit {
     recent.push(t);
     this.hits.set(key, recent);
     return true;
+  }
+
+  /** Seconds until `key` may take again (for `Retry-After`). */
+  retryAfter(key: string): number {
+    const oldest = (this.hits.get(key) ?? [])[0];
+    return oldest === undefined ? 1 : Math.max(1, Math.ceil((oldest + this.windowMs - this.now()) / 1000));
   }
 }

@@ -31,7 +31,8 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
 COPY package.json LICENSE NOTICE ./
 USER node
-# DWA listens on no port. The health check reads the age of the file that DWA writes while a
+# DWA listens on no port, unless the optional HTTP API is enabled in the configuration: it then binds to a
+# loopback address only, and the image exposes no port (docs/operations.md). The health check reads the age of the file that DWA writes while a
 # Slack connection is up (DWA-OPS-007).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
   CMD ["node", "-e", "const f=process.env.DWA_HEALTH_FILE;process.exit(Date.now()-require('fs').statSync(f).mtimeMs<60000?0:1)"]
