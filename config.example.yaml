@@ -35,6 +35,7 @@ http:
       targets: [api]                      # the only targets it may open or end
       environments: [integ]               # the only environments it may open or end
       max_duration: 30m                   # its own cap, on top of the global, channel and environment caps
+      # max_starts_per_hour: 30           # optional, 1 to 100; default 10
 auth:
   allow_usergroups: [S0EXAMPLE01]         # Slack user group ids (S…)
 channels:

@@ -52,6 +52,8 @@ export interface ApiCaller {
   environments: string[];
   /** Minutes. */
   maxDuration: number;
+  /** Starts per hour (DWA-LIM-004); undefined: the default of the rate limit. */
+  maxStartsPerHour: number | undefined;
 }
 
 export interface HttpConfig {
@@ -137,6 +139,7 @@ const callerSchema = z.strictObject({
   targets: z.array(z.string()).min(1),
   environments: z.array(z.string()).min(1),
   max_duration: durationText,
+  max_starts_per_hour: z.number().int().min(1).max(100).optional(),
 });
 
 const httpSchema = z.strictObject({
@@ -434,7 +437,7 @@ function validateHttp(
       environments.push(e);
     });
     if (errors.length === before && minutes !== undefined) {
-      callers.set(name, { name, tokenEnv: c.token_env, channelId: c.channel, targets, environments, maxDuration: minutes });
+      callers.set(name, { name, tokenEnv: c.token_env, channelId: c.channel, targets, environments, maxDuration: minutes, maxStartsPerHour: c.max_starts_per_hour });
     }
   }
   return { enabled: raw.enabled, listen: raw.listen, port: raw.port, callers };

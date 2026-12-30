@@ -139,6 +139,9 @@ void describe('configuration of the API (T-API-2, T-API-6; DWA-API-002, 005)', (
     ['environment with an uppercase letter', (s) => s.replace('environments: [integ]', 'environments: [INTEG]'), /environment names are lowercase: write "integ"/],
     ['two callers with one token variable', (s) => s.replace('token_env: T_CI_ALL', 'token_env: T_CI_API'), /already the token of caller "ci-api"/],
     ['max_duration below min_duration', (s) => s.replace('max_duration: 1h', 'max_duration: 1m'), /max_duration is below min_duration/],
+    ['max_starts_per_hour of 0', (s) => s.replace('max_duration: 1h', 'max_duration: 1h\n      max_starts_per_hour: 0'), /max_starts_per_hour/],
+    ['max_starts_per_hour above 100', (s) => s.replace('max_duration: 1h', 'max_duration: 1h\n      max_starts_per_hour: 101'), /max_starts_per_hour/],
+    ['max_starts_per_hour that is not an integer', (s) => s.replace('max_duration: 1h', 'max_duration: 1h\n      max_starts_per_hour: 1.5'), /max_starts_per_hour/],
     ['an empty target list', (s) => s.replace('targets: [api]', 'targets: []'), /targets/],
     ['a missing max_duration', (s) => s.replace('      max_duration: 1h\n', ''), /max_duration/],
     ['a missing environments list', (s) => s.replace('      environments: [integ]\n', ''), /environments/],
@@ -653,6 +656,23 @@ void describe('limits of the API (T-API-11; DWA-API-010)', () => {
     assert.equal(audits(a.h.lines, 'start').filter((l) => l.user === USER).length, 1);
     await a.h.run('end INTEG api');
     a.h.clock.t += 3_600_001;
+    assert.equal((await a.start(GOOD)).status, 201);
+  });
+  void it('max_starts_per_hour sets the limit of one caller; a reload changes it at once and Retry-After follows', async () => {
+    const withLimit = (n: number) => parseConfigText(FIXTURE_YAML + HTTP_YAML.replace('max_duration: 1h', `max_duration: 1h\n      max_starts_per_hour: ${String(n)}`));
+    const a = makeApi({ config: withLimit(13) });
+    for (let i = 0; i < 13; i++) {
+      const r = await a.start(GOOD);
+      assert.equal(r.status, 201, `start ${String(i)}`);
+      assert.equal((await a.end(r.json.window)).status, 200);
+      a.h.clock.t += 60_000;
+    }
+    const over = await a.start(GOOD);
+    assert.deepEqual([over.status, over.json.error, over.headers['Retry-After']], [429, 'rate_limited', String(3600 - 13 * 60)]);
+    // Lowered to 2: 12 of the 13 starts must leave the hour first.
+    a.live.config = withLimit(2);
+    assert.equal((await a.start(GOOD)).headers['Retry-After'], String(3600 - 2 * 60));
+    a.live.config = withLimit(14);
     assert.equal((await a.start(GOOD)).status, 201);
   });
   void it('more than 20 failed authentications in 60 seconds: failing requests are 429, a correct token still works', async () => {

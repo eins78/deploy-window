@@ -72,6 +72,8 @@ interface Actor {
   /** `createdBy` of the silences. */
   createdBy: string;
   mention: SlashCommand['mention'];
+  /** The actor's own start limit per hour; undefined: the default (DWA-LIM-004). */
+  maxStarts?: number | undefined;
   /** Tells the actor about a refusal or failure: an ephemeral reply or thread reply; nothing for the API. */
   say(text: string): Promise<void>;
 }
@@ -233,7 +235,7 @@ export class DeployWindowApp {
 
   private apiActor(caller: ApiCaller): Actor {
     // DWA-API-007, 014: the identity comes from the configuration entry of the token, never from the request.
-    return { userId: `@${caller.name}`, createdBy: `api:${caller.name}`, mention: undefined, say: () => Promise.resolve() };
+    return { userId: `@${caller.name}`, createdBy: `api:${caller.name}`, mention: undefined, maxStarts: caller.maxStartsPerHour, say: () => Promise.resolve() };
   }
 
   /** Ephemeral reply with chat.postEphemeral; response_url is the fallback (DWA-CMD-008). */
@@ -347,10 +349,11 @@ export class DeployWindowApp {
     }
 
     // DWA-LIM-004: counted before the first Grafana call, so the limit also bounds the load on Grafana.
-    if (!this.d.rateLimit.take(actor.userId)) {
-      const rl = this.d.rateLimit;
-      const out = await refuse('rate_limited', `Too many starts: at most ${String(rl.max)} per ${formatDuration(Math.round(rl.windowMs / 60_000))} per user.`);
-      return out.ok ? out : { ...out, retryAfter: rl.retryAfter(actor.userId) };
+    const rl = this.d.rateLimit;
+    const maxStarts = actor.maxStarts ?? rl.max;
+    if (!rl.take(actor.userId, maxStarts)) {
+      const out = await refuse('rate_limited', `Too many starts: at most ${String(maxStarts)} per ${formatDuration(Math.round(rl.windowMs / 60_000))} per user.`);
+      return out.ok ? out : { ...out, retryAfter: rl.retryAfter(actor.userId, maxStarts) };
     }
 
     let state: FindResult;

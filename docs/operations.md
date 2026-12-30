@@ -174,14 +174,15 @@ codes are in the specification (DWA-API-011). A CI step should retry on `429` (a
 announcement. A step that gave up on a slow call must not assume that nothing happened: DWA finishes the
 request it began. Run `list` in Slack, or `DELETE` the id.
 
-**Limits.** One caller may start 10 windows per hour. More than 20 failed authentications within 60
+**Limits.** One caller may start 10 windows per hour; `max_starts_per_hour` in its entry (1 to 100)
+sets another limit, for example for a job that deploys many hosts one after the other. More than 20 failed authentications within 60
 seconds, from any source, make further failing requests `429` instead of `401` (and they write no audit
 line) until the minute has passed; a request with a valid token is never limited by this. Both counters
 live in memory and reset at a restart.
 Requests are limited to 8 KiB.
 
 **Reload.** `systemctl reload deploy-window` applies a changed scope (`targets`, `environments`,
-`max_duration`, `channel`) and a removed caller at once. A new caller, a changed `token_env` and a change
+`max_duration`, `max_starts_per_hour`, `channel`) and a removed caller at once. A new caller, a changed `token_env` and a change
 of `http.enabled`, `http.listen` or `http.port` need a restart; the reload is refused as a whole (log
 line `config_reload_needs_restart`). To revoke a caller in an emergency, remove it and reload.
 
