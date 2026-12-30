@@ -69,7 +69,7 @@ export class FailureCounter {
   }
 }
 
-/** Sliding-window counter per key (DWA-LIM-004: 10 starts per user per hour). */
+/** Sliding-window counter per key (DWA-LIM-004: 10 starts per user per hour; an API caller may have its own limit). */
 export class RateLimit {
   private readonly hits = new Map<string, number[]>();
 
@@ -80,10 +80,10 @@ export class RateLimit {
   ) {}
 
   /** Records a hit and returns true, or returns false when the key is over the limit. */
-  take(key: string): boolean {
+  take(key: string, max = this.max): boolean {
     const t = this.now();
     const recent = (this.hits.get(key) ?? []).filter((x) => t - x < this.windowMs);
-    if (recent.length >= this.max) {
+    if (recent.length >= max) {
       this.hits.set(key, recent);
       return false;
     }
@@ -93,8 +93,10 @@ export class RateLimit {
   }
 
   /** Seconds until `key` may take again (for `Retry-After`). */
-  retryAfter(key: string): number {
-    const oldest = (this.hits.get(key) ?? [])[0];
-    return oldest === undefined ? 1 : Math.max(1, Math.ceil((oldest + this.windowMs - this.now()) / 1000));
+  retryAfter(key: string, max = this.max): number {
+    const hits = this.hits.get(key) ?? [];
+    // More hits than `max` are possible after a reload that lowered the limit: all but `max - 1` must expire.
+    const blocking = hits[Math.max(0, hits.length - max)];
+    return blocking === undefined ? 1 : Math.max(1, Math.ceil((blocking + this.windowMs - this.now()) / 1000));
   }
 }
