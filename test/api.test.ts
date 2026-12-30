@@ -669,10 +669,16 @@ void describe('limits of the API (T-API-11; DWA-API-010)', () => {
     }
     const over = await a.start(GOOD);
     assert.deepEqual([over.status, over.json.error, over.headers['Retry-After']], [429, 'rate_limited', String(3600 - 13 * 60)]);
-    // Lowered to 2: 12 of the 13 starts must leave the hour first.
-    a.live.config = withLimit(2);
-    assert.equal((await a.start(GOOD)).headers['Retry-After'], String(3600 - 2 * 60));
     a.live.config = withLimit(14);
+    const raised = await a.start(GOOD);
+    assert.equal(raised.status, 201);
+    assert.equal((await a.end(raised.json.window)).status, 200);
+    // Lowered to 2: 13 of the 14 starts must leave the hour first, and Retry-After names exactly that moment.
+    a.live.config = withLimit(2);
+    assert.equal((await a.start(GOOD)).headers['Retry-After'], String(3600 - 60));
+    a.h.clock.t += (3600 - 60 - 1) * 1000;
+    assert.equal((await a.start(GOOD)).status, 429);
+    a.h.clock.t += 1000;
     assert.equal((await a.start(GOOD)).status, 201);
   });
   void it('more than 20 failed authentications in 60 seconds: failing requests are 429, a correct token still works', async () => {
