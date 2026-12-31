@@ -56,6 +56,8 @@ const STARTING_BACKDATE_MS = 60_000;
 const CREATE_ATTEMPTS = 3;
 /** DWA-ANN-004: how often DWA looks again when Grafana still shows a live silence after the end time. */
 const FINISH_RETRIES = 3;
+/** setTimeout cannot wait longer (about 24.8 days); a longer delay would fire at once. */
+const MAX_TIMER_MS = 2_147_483_647;
 
 interface PlanItem {
   target: string;
@@ -658,7 +660,8 @@ export class DeployWindowApp {
   private scheduleReminder(config: Config, channelId: string, windowId: string, ts: string, endsAt: Date): void {
     const lead = this.d.reminderLeadMs ?? 5 * 60_000;
     const delay = endsAt.getTime() - lead - this.d.now();
-    if (delay <= 0) return;
+    // No reminder for a window that somebody extended beyond what a timer can wait for.
+    if (delay <= 0 || delay > MAX_TIMER_MS) return;
     const handle = this.d.timers.set(() => {
       this.reminders.delete(windowId);
       void this.remind(config, channelId, windowId, ts);
@@ -689,7 +692,8 @@ export class DeployWindowApp {
   // ---- a window that ends by itself (DWA-ANN-004): best effort, in process, rebuilt at start ----
 
   private scheduleEnded(channelId: string, ts: string, a: Announcement, retries = 0): void {
-    const delay = Math.max(0, a.endsAt.getTime() - this.d.now()) + (this.d.endedGraceMs ?? 5_000);
+    // Clamped: when it fires early, finishWindow sees the window still running and sets the timer again.
+    const delay = Math.min(MAX_TIMER_MS, Math.max(0, a.endsAt.getTime() - this.d.now()) + (this.d.endedGraceMs ?? 5_000));
     // A copy: the caller goes on to edit its announcement.
     const snapshot: Announcement = { ...a, silences: [...a.silences] };
     const handle = this.d.timers.set(() => {
@@ -703,7 +707,15 @@ export class DeployWindowApp {
   private async finishWindow(channelId: string, ts: string, a: Announcement, retries: number): Promise<void> {
     const config = this.d.config();
     try {
-      const live = windowsOf((await this.find(config)).own).get(a.windowId);
+      const state = await this.find(config);
+      // A silence of this window that is live but no longer counts as ours (its marker or signature no longer
+      // verifies) may still be muting alerts: never say "ended" over it (DWA-ANN-004).
+      const ids = new Set(a.silences.flatMap((l) => (l.id === undefined ? [] : [l.id])));
+      if (state.foreign.some((f) => ids.has(f.silence.id))) {
+        this.d.log.log('warning', 'ended_silence_still_live', { window: a.windowId, channel: channelId });
+        return;
+      }
+      const live = windowsOf(state.own).get(a.windowId);
       if (live !== undefined) {
         // Somebody extended the silences in Grafana (the window is still running), or Grafana has not expired them yet.
         const running = live.endsAt.getTime() > this.d.now();

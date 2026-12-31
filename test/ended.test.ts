@@ -115,6 +115,37 @@ void describe('a window that ends by itself says "ended" (T-ANN-3, DWA-ANN-004)'
     assert.ok(h.lines.some((l) => l.event === 'ended_update_failed'));
   });
 
+  void it('a silence that is live but no longer counts as ours blocks the "ended" edit', async () => {
+    const h = makeHarness({ markerKey: Buffer.alloc(32, 3) });
+    await h.run('start 30m INTEG api');
+    const updates = h.slack.updates.length;
+    // The signature no longer verifies, so the silence is foreign, but it is still active in Grafana.
+    for (const sil of h.grafana.silences) sil.comment = sil.comment.replace(/ u=\S+ /, ' u=U0EXAMPLE02 ');
+    h.timers.advance(30 * MIN + GRACE);
+    await settle();
+    assert.equal(h.slack.updates.length, updates);
+    assert.ok(h.lines.some((l) => l.event === 'ended_silence_still_live'));
+  });
+
+  void it('a window extended beyond what a timer can wait for is checked at the timer limit, not at once', async () => {
+    const limit = 2_147_483_647;
+    const h = makeHarness();
+    await h.run('start 30m INTEG api');
+    for (const sil of h.grafana.silences) sil.endsAt = new Date(T0 + 40 * 24 * 60 * MIN).toISOString();
+    h.timers.advance(30 * MIN + GRACE);
+    await settle();
+    const waits = [...h.timers.pending.values()].map((p) => p.at - h.clock.t);
+    assert.equal(waits.length, 1);
+    assert.ok((waits[0] ?? 0) > 20 * 24 * 60 * MIN && (waits[0] ?? 0) <= limit, `waits ${String(waits[0])} ms`);
+    // After a restart the same window gets the end timer, within the limit, and no reminder.
+    const h2 = makeHarness();
+    h2.grafana.silences = h.grafana.silences;
+    await h2.app.logActiveAtStart();
+    const waits2 = [...h2.timers.pending.values()].map((p) => p.at - h2.clock.t);
+    assert.equal(waits2.length, 1);
+    assert.ok((waits2[0] ?? 0) <= limit);
+  });
+
   void it('a window that failed to open has no timer', async () => {
     const h = makeHarness();
     h.grafana.onCreate = () => new GrafanaError('rejected', 'no', 400);
