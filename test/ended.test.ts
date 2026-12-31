@@ -127,6 +127,22 @@ void describe('a window that ends by itself says "ended" (T-ANN-3, DWA-ANN-004)'
     assert.ok(h.lines.some((l) => l.event === 'ended_silence_still_live'));
   });
 
+  void it('a listed silence whose marker was edited away blocks the "ended" edit too', async () => {
+    const h = makeHarness();
+    await h.run('start 30m INTEG api');
+    const updates = h.slack.updates.length;
+    for (const sil of h.grafana.silences) sil.comment = 'maintenance by hand';
+    h.timers.advance(30 * MIN + GRACE);
+    await settle();
+    assert.equal(h.slack.updates.length, updates);
+    assert.ok(h.lines.some((l) => l.event === 'ended_silence_still_live'));
+    // Once it has really expired, the window is over.
+    expireAll(h);
+    h.timers.advance(GRACE);
+    await settle();
+    assert.equal(h.slack.updates.length, updates, 'the timer is not re-armed: no live silence was ours');
+  });
+
   void it('a window extended beyond what a timer can wait for is checked at the timer limit, not at once', async () => {
     const limit = 2_147_483_647;
     const h = makeHarness();

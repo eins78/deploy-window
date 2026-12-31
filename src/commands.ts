@@ -707,11 +707,14 @@ export class DeployWindowApp {
   private async finishWindow(channelId: string, ts: string, a: Announcement, retries: number): Promise<void> {
     const config = this.d.config();
     try {
-      const state = await this.find(config);
-      // A silence of this window that is live but no longer counts as ours (its marker or signature no longer
-      // verifies) may still be muting alerts: never say "ended" over it (DWA-ANN-004).
+      const raw = await this.d.grafana.listSilences();
+      const state = classify(raw, config.limits.instance, this.d.markerKey, config.limits);
+      // A silence that the announcement lists and that is live in Grafana, but no longer counts as part of this
+      // window (its comment was edited: no marker, a bad signature, another window), may still be muting alerts:
+      // never say "ended" over it (DWA-ANN-004). Checked by id on the raw list, before the marker is read.
       const ids = new Set(a.silences.flatMap((l) => (l.id === undefined ? [] : [l.id])));
-      if (state.foreign.some((f) => ids.has(f.silence.id))) {
+      const mine = new Set(state.own.filter((o) => o.marker.windowId === a.windowId).map((o) => o.silence.id));
+      if (raw.some((s) => (s.state === 'active' || s.state === 'pending') && ids.has(s.id) && !mine.has(s.id))) {
         this.d.log.log('warning', 'ended_silence_still_live', { window: a.windowId, channel: channelId });
         return;
       }
