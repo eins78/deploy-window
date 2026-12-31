@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.1
+
+### Patch Changes
+
+- 3026e8c: The announcement of a window now says "ended" when the window ends by itself. Before, it kept the status "active" after the end time, although Grafana had expired the silences, until somebody ran `end`; a reader who saw only the status thought that alerts were still muted (issue 17). DWA sets a timer for the end time (plus 5 seconds), next to the reminder. When it fires, DWA looks in Grafana: if no live silence of the window remains, it edits the announcement to "ended" with every silence shown as ended; if a silence was extended in Grafana, it looks again at the new end time; if Grafana is slow to expire, it looks again up to 3 times. `end` and the HTTP `DELETE` cancel the timer. Windows opened over HTTP behave the same. At start DWA now rebuilds the end timer and the 5-minute reminder for the windows that are still running, so a restart no longer loses the reminder. A window that ended while DWA was down keeps the status "active" (its end time in the announcement is correct); the rebuilt announcement of a restarted window drops notes such as "partial" (DWA-ANN-004, DWA-LIM-008).
+
 ## 0.5.0
 
 ### Minor Changes
