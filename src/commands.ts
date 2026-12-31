@@ -46,12 +46,18 @@ export interface Deps {
   stillWorkingMs?: number;
   /** DWA-LIM-008: reminder this long before the end. */
   reminderLeadMs?: number;
+  /** DWA-ANN-004: look in Grafana this long after the end time, so that Grafana has expired the silences. */
+  endedGraceMs?: number;
 }
 
 const UNMAPPED = 'This channel is not set up for deploy windows.';
 const DENIED = 'You are not allowed to run this command in this channel.';
 const STARTING_BACKDATE_MS = 60_000;
 const CREATE_ATTEMPTS = 3;
+/** DWA-ANN-004: how often DWA looks again when Grafana still shows a live silence after the end time. */
+const FINISH_RETRIES = 3;
+/** setTimeout cannot wait longer (about 24.8 days); a longer delay would fire at once. */
+const MAX_TIMER_MS = 2_147_483_647;
 
 interface PlanItem {
   target: string;
@@ -137,6 +143,8 @@ function failureOf(e: unknown): FailureClass {
 
 export class DeployWindowApp {
   private readonly reminders = new Map<string, unknown>();
+  /** DWA-ANN-004: the timers that mark a window "ended" at its end time. */
+  private readonly finishers = new Map<string, unknown>();
   private readonly running = new Set<Promise<void>>();
 
   private readonly d: Deps;
@@ -507,7 +515,10 @@ export class DeployWindowApp {
     if (note !== undefined) announcement.note = note;
     await this.publish(ch.id, ts, announcement);
 
-    if (status === 'active' || status === 'partial') this.scheduleReminder(config, ch.id, windowId, ts, endsAt);
+    if (status === 'active' || status === 'partial') {
+      this.scheduleReminder(config, ch.id, windowId, ts, endsAt);
+      this.scheduleEnded(ch.id, ts, announcement);
+    }
     this.d.log.audit('start', {
       ...base,
       window: windowId,
@@ -649,7 +660,8 @@ export class DeployWindowApp {
   private scheduleReminder(config: Config, channelId: string, windowId: string, ts: string, endsAt: Date): void {
     const lead = this.d.reminderLeadMs ?? 5 * 60_000;
     const delay = endsAt.getTime() - lead - this.d.now();
-    if (delay <= 0) return;
+    // No reminder for a window that somebody extended beyond what a timer can wait for.
+    if (delay <= 0 || delay > MAX_TIMER_MS) return;
     const handle = this.d.timers.set(() => {
       this.reminders.delete(windowId);
       void this.remind(config, channelId, windowId, ts);
@@ -668,10 +680,61 @@ export class DeployWindowApp {
     }
   }
 
+  /** Cancels the reminder and the end-of-window timer of a window that `end` ended (DWA-LIM-008, DWA-ANN-004). */
   private cancelReminder(windowId: string): void {
-    const h = this.reminders.get(windowId);
-    if (h !== undefined) this.d.timers.clear(h);
-    this.reminders.delete(windowId);
+    for (const timers of [this.reminders, this.finishers]) {
+      const h = timers.get(windowId);
+      if (h !== undefined) this.d.timers.clear(h);
+      timers.delete(windowId);
+    }
+  }
+
+  // ---- a window that ends by itself (DWA-ANN-004): best effort, in process, rebuilt at start ----
+
+  private scheduleEnded(channelId: string, ts: string, a: Announcement, retries = 0): void {
+    // Clamped: when it fires early, finishWindow sees the window still running and sets the timer again.
+    const delay = Math.min(MAX_TIMER_MS, Math.max(0, a.endsAt.getTime() - this.d.now()) + (this.d.endedGraceMs ?? 5_000));
+    // A copy: the caller goes on to edit its announcement.
+    const snapshot: Announcement = { ...a, silences: [...a.silences] };
+    const handle = this.d.timers.set(() => {
+      this.finishers.delete(a.windowId);
+      void this.track(this.d.locks.run(channelId, () => this.finishWindow(channelId, ts, snapshot, retries)));
+    }, delay);
+    this.finishers.set(a.windowId, handle);
+  }
+
+  /** At the end time: if Grafana holds no live silence of the window, the announcement says "ended". */
+  private async finishWindow(channelId: string, ts: string, a: Announcement, retries: number): Promise<void> {
+    const config = this.d.config();
+    try {
+      const raw = await this.d.grafana.listSilences();
+      const state = classify(raw, config.limits.instance, this.d.markerKey, config.limits);
+      // A silence that the announcement lists and that is live in Grafana, but no longer counts as part of this
+      // window (its comment was edited: no marker, a bad signature, another window), may still be muting alerts:
+      // never say "ended" over it (DWA-ANN-004). Checked by id on the raw list, before the marker is read.
+      const ids = new Set(a.silences.flatMap((l) => (l.id === undefined ? [] : [l.id])));
+      const mine = new Set(state.own.filter((o) => o.marker.windowId === a.windowId).map((o) => o.silence.id));
+      if (raw.some((s) => (s.state === 'active' || s.state === 'pending') && ids.has(s.id) && !mine.has(s.id))) {
+        this.d.log.log('warning', 'ended_silence_still_live', { window: a.windowId, channel: channelId });
+        return;
+      }
+      const live = windowsOf(state.own).get(a.windowId);
+      if (live !== undefined) {
+        // Somebody extended the silences in Grafana (the window is still running), or Grafana has not expired them yet.
+        const running = live.endsAt.getTime() > this.d.now();
+        if (running || retries < FINISH_RETRIES) {
+          this.scheduleEnded(channelId, ts, { ...a, endsAt: live.endsAt }, running ? retries : retries + 1);
+        } else {
+          this.d.log.log('warning', 'ended_check_gave_up', { window: a.windowId, channel: channelId });
+        }
+        return;
+      }
+      const silences = a.silences.map((l): SilenceLine => (l.state === 'failed' ? l : { ...l, state: 'expired' }));
+      await this.publish(channelId, ts, { ...a, status: 'ended', silences });
+      this.d.log.log('info', 'window_ended_by_time', { window: a.windowId, channel: channelId });
+    } catch (e) {
+      this.d.log.log('warning', 'ended_update_failed', { window: a.windowId, error: e });
+    }
   }
 
   // ---- end ----
@@ -887,6 +950,24 @@ export class DeployWindowApp {
           ts: o.marker.ts,
           ends: o.silence.endsAt,
           silence: o.silence.id,
+        });
+      }
+      // DWA-ANN-004, DWA-LIM-008: the timers of the running windows are rebuilt from what Grafana holds.
+      for (const w of windowsOf(state.own).values()) {
+        if (w.ts === undefined || !config.channels.has(w.channelId) || w.endsAt.getTime() <= this.d.now()) continue;
+        const silences = [...w.targets.values()].flatMap((t) => t.live).map((o): SilenceLine => ({ target: o.marker.target, state: 'created', id: o.silence.id }));
+        this.scheduleReminder(config, w.channelId, w.id, w.ts, w.endsAt);
+        this.scheduleEnded(w.channelId, w.ts, {
+          command: config.slack.command,
+          status: 'active',
+          windowId: w.id,
+          env: w.env,
+          targets: [...w.targets.keys()],
+          startsAt: w.startsAt,
+          endsAt: w.endsAt,
+          userId: w.userId,
+          message: w.message,
+          silences,
         });
       }
     } catch (e) {

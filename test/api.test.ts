@@ -470,10 +470,10 @@ void describe('a start is the same as /deploy start (T-API-8; DWA-API-007)', () 
     assert.deepEqual([x.status, y.status].sort(), [201, 409]);
     assert.equal(a.h.grafana.active().length, 1);
   });
-  void it('the reminder is scheduled and a restart-free end cancels it', async () => {
+  void it('the reminder and the end-of-window timer are scheduled, and an end cancels both', async () => {
     const a = makeApi();
     const r = await a.start(GOOD);
-    assert.equal(a.h.timers.pending.size, 1);
+    assert.equal(a.h.timers.pending.size, 2, 'the reminder and the end-of-window timer');
     await a.end(r.json.window);
     assert.equal(a.h.timers.pending.size, 0);
   });

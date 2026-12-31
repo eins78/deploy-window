@@ -234,7 +234,7 @@ recreate the container (`docker compose up -d deploy_window`) and check the log 
 
 A running window is unaffected: its silences stay in Grafana and end at their end time. After the
 start, the log has one `active_at_start` line per active window silence (DWA-ST-007). In-memory
-state is lost: reminders of running windows are not posted, and the rate limit restarts.
+state is lost: the rate limit restarts. The reminder and the "ended" edit of a running window are rebuilt at start from its silences (DWA-ANN-004), except that the rebuilt announcement drops notes such as "partial". A window that ended while the app was down keeps the status "active" in its announcement; the end time in it is correct.
 
 A configuration change does not need a restart: `systemctl reload deploy-window` sends `SIGHUP`. A
 file with errors is refused and the old configuration stays (log line `config_reload_failed`).
